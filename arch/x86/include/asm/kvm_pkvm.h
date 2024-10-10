@@ -362,6 +362,10 @@ extern bool __read_mostly pkvm_sym(enable_ipiv);
 extern bool __read_mostly pkvm_sym(enable_vpid);
 extern bool __read_mostly pkvm_sym(enable_cet);
 
+extern bool pkvm_sym(pvmfw_present);
+extern phys_addr_t pkvm_sym(pvmfw_base);
+extern phys_addr_t pkvm_sym(pvmfw_size);
+
 PKVM_DECLARE(void *, pkvm_early_alloc_page, (struct pkvm_memcache *mc));
 PKVM_DECLARE(void *, pkvm_early_alloc_contig, (unsigned int nr_pages));
 PKVM_DECLARE(void, pkvm_early_alloc_init, (void *virt, unsigned long size));
