@@ -11,6 +11,10 @@ bool __read_mostly enable_pkvm;
 phys_addr_t pkvm_mem_base;
 phys_addr_t pkvm_mem_size;
 
+bool pvmfw_present;
+phys_addr_t pvmfw_base;
+phys_addr_t pvmfw_size;
+
 static int cmp_pkvm_memblock(const void *p1, const void *p2)
 {
 	const struct memblock_region *r1 = p1;
