@@ -271,10 +271,8 @@ static int verify_host_mmu_pgstate_walker(struct pkvm_pgtable_visit_ctx *ctx,
 			BUG_ON(pkvm_pte_pgstate(ctx->pgt, ctx->ptep) != PKVM_PAGE_OWNED);
 		} else {
 			/*
-			 * Must be normal memory pages since the mapped ranges
-			 * are either MMIO or memory. And the MMIO and memory
-			 * are not mapped by the same PTE leaf so it is not
-			 * possible to be a MMIO-memory mixed range.
+			 * Must be normal memory pages, not pvmfw pages, since
+			 * pvmfw is unmapped.
 			 */
 			BUG_ON(!is_memory_range(phys, size));
 			if (!IS_ENABLED(CONFIG_PKVM_X86_DEBUG) &&
@@ -316,11 +314,17 @@ static int verify_host_mmu_pgstate_walker(struct pkvm_pgtable_visit_ctx *ctx,
 			 */
 			BUG_ON(check_host_mem_pgstate(phys, size, PKVM_PAGE_NONE,
 						      PKVM_ID_HYP));
+		} else if (is_pvmfw_range(phys, size)) {
+			/*
+			 * pvmfw pages ownership must already be set up by
+			 * host_mmu_unmap().
+			 */
+			BUG_ON(pkvm_pte_owner_id(ctx->pgt, ctx->ptep) != PKVM_ID_HYP);
 		} else {
 			/*
 			 * There is a theoretical possibility that none of the above
-			 * conditions holds, when a zeroed PTE represents a huge page
-			 * overlapping both a MMIO region that is not mapped in the
+			 * three conditions holds, when a zeroed PTE represents a huge
+			 * page overlapping both a MMIO region that is not mapped in the
 			 * host MMU yet and a hypervisor-owned memory region that was
 			 * unmapped by host_mmu_unmap(). Don't BUG_ON in this legitimate
 			 * edge case.
@@ -367,6 +371,14 @@ static int host_mmu_map_ro(unsigned long phys, unsigned long size)
 
 static int host_mmu_unmap(unsigned long phys, unsigned long size)
 {
+	if (is_pvmfw_range(phys, size)) {
+		/*
+		 * pvmfw memory is reserved in e820 so it has no pkvm_page struct,
+		 * so store its page owner info in the PTEs similarly to MMIO.
+		 */
+		return pkvm_pgtable_set_owner(&host_mmu, phys, size, PKVM_ID_HYP);
+	}
+
 	BUG_ON(!is_memory_range(phys, size));
 
 	set_host_mem_pgstate(phys, size, PKVM_PAGE_NONE, PKVM_ID_HYP);
@@ -930,6 +942,13 @@ int pkvm_host_mmu_init(void *pool_base, unsigned long pool_pages,
 #endif
 	}
 
+	/* Unmap pvmfw memory to protect it from the host */
+	if (pvmfw_present) {
+		ret = host_mmu_unmap(pvmfw_base, pvmfw_size);
+		if (ret)
+			return ret;
+	}
+
 	return verify_host_mmu_pgstate();
 }
 
@@ -965,6 +984,14 @@ int pkvm_host_mmu_handle_fault(unsigned long gpa)
 		 */
 		pkvm_host_mmu_unlock();
 		return 0;
+	}
+
+	if (host_mmu.pgt_ops->pte_annotated(&pte)) {
+		pkvm_err_ratelimited("Host access to %s at 0x%lx\n",
+				     is_pvmfw(gpa) ? "pvmfw memory" : "protected MMIO",
+				     gpa);
+		pkvm_host_mmu_unlock();
+		return -EPERM;
 	}
 
 	ret = -EFAULT;
