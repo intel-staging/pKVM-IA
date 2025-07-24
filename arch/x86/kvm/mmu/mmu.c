@@ -7874,7 +7874,8 @@ void kvm_arch_flush_shadow_memslot(struct kvm *kvm,
 		.attr_filter = KVM_FILTER_PRIVATE | KVM_FILTER_SHARED,
 	};
 	bool zap_all = kvm->arch.vm_type == KVM_X86_DEFAULT_VM &&
-		       kvm_check_has_quirk(kvm, KVM_X86_QUIRK_SLOT_ZAP_ALL);
+		       kvm_check_has_quirk(kvm, KVM_X86_QUIRK_SLOT_ZAP_ALL) &&
+		       /*!enable_pkvm*/ 1;
 	bool flush;
 
 	write_lock(&kvm->mmu_lock);
