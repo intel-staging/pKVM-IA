@@ -53,6 +53,11 @@ static bool ept_pte_present(void *ptep)
 	return !!(val & VMX_EPT_RWX_MASK);
 }
 
+static bool ept_pte_annotated(void *ptep)
+{
+	return !ept_pte_present(ptep) && *(u64 *)ptep != 0;
+}
+
 static bool ept_pte_huge(void *ptep)
 {
 	return is_large_pte(*(u64 *)ptep);
@@ -225,6 +230,7 @@ static enum pkvm_page_state ept_pte_pgstate(void *ptep)
 
 static const struct pkvm_pgtable_ops host_ept_pgt_ops = {
 	.pte_present = ept_pte_present,
+	.pte_annotated = ept_pte_annotated,
 	.pte_huge = ept_pte_huge,
 	.pte_mkhuge = ept_pte_mkhuge,
 	.pte_to_phys = ept_pte_to_phys,
@@ -247,6 +253,7 @@ static const struct pkvm_pgtable_ops host_ept_pgt_ops = {
 
 static const struct pkvm_pgtable_ops guest_ept_pgt_ops = {
 	.pte_present = ept_pte_present,
+	.pte_annotated = ept_pte_annotated,
 	.pte_huge = ept_pte_huge,
 	.pte_mkhuge = ept_pte_mkhuge,
 	.pte_young = ept_pte_young,
