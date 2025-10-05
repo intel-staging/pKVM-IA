@@ -1670,10 +1670,9 @@ static bool __kvm_rmap_zap_gfn_range(struct kvm *kvm,
 }
 
 #ifdef CONFIG_PKVM_X86
-static bool pkvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
+static bool __pkvm_unmap_gfn_range(struct kvm *kvm, gfn_t start, gfn_t end,
+				   bool can_yield)
 {
-	gfn_t start = range->start, end = range->end;
-
 	lockdep_assert_held_write(&kvm->mmu_lock);
 
 	if (pkvm_is_protected_vm(kvm))
@@ -1704,12 +1703,18 @@ static bool pkvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 		pkvm_mapping_remove(m, &kvm->arch.pkvm.mappings);
 		kfree(m);
 
-		if (range->may_block && start < end)
+		if (can_yield && start < end)
 			cond_resched_rwlock_write(&kvm->mmu_lock);
 	}
 
 	/* pKVM itself always flushes TLB on unmap */
 	return false;
+}
+
+static bool pkvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
+{
+	return __pkvm_unmap_gfn_range(kvm, range->start, range->end,
+				      range->may_block);
 }
 
 static bool pkvm_age_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range,
@@ -7790,6 +7795,15 @@ static void kvm_mmu_zap_all(struct kvm *kvm)
 	struct kvm_mmu_page *sp, *node;
 	LIST_HEAD(invalid_list);
 	int ign;
+
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm) {
+		write_lock(&kvm->mmu_lock);
+		__pkvm_unmap_gfn_range(kvm, 0, U64_MAX, true);
+		write_unlock(&kvm->mmu_lock);
+		return;
+	}
+#endif
 
 	write_lock(&kvm->mmu_lock);
 restart:
