@@ -6,6 +6,7 @@
 #include "pkvm_constants.h"
 #include "pmu.h"
 #include "posted_intr.h"
+#include "trace.h"
 #include "x86_ops.h"
 #include "vmx.h"
 
@@ -848,6 +849,60 @@ static u32 pkvm_get_interrupt_shadow(struct kvm_vcpu *vcpu)
 	return out.get_interrupt_shadow.data;
 }
 
+static void pkvm_inject_irq(struct kvm_vcpu *vcpu, bool reinjected)
+{
+	int ret;
+
+	trace_kvm_inj_virq(vcpu->arch.interrupt.nr,
+			   vcpu->arch.interrupt.soft, reinjected);
+
+	++vcpu->stat.irq_injections;
+
+	ret = pkvm_hypercall(inject_irq);
+	/*
+	 * The interrupt injection may fail due to: un-allowed interrupts
+	 * for a pVM (-EPERM) or interrupts are not allowed (-EBUSY). For these
+	 * failures, drop the interrupt rather than triggering KVM BUG, since
+	 * this would be triggered by userspace via KVM_SET_VCPU_EVENTS for
+	 * reinjection, or as an ExtINT from a PIC that it programs with an
+	 * exception vector. The other failures still trigger KVM BUG.
+	 */
+	if (ret == -EPERM || ret == -EBUSY)
+		kvm_clear_interrupt_queue(vcpu);
+	else
+		KVM_BUG_ON(ret, vcpu->kvm);
+}
+
+static void pkvm_inject_nmi(struct kvm_vcpu *vcpu)
+{
+	int ret;
+
+	++vcpu->stat.nmi_injections;
+
+	ret = pkvm_hypercall(inject_nmi);
+	/*
+	 * The NMI injection may fail if the vCPU can't take the NMI, or if the
+	 * pKVM hypervisor still has its own event to inject(-EBUSY). Drop the
+	 * NMI rather than triggering KVM BUG, since this can be triggered by
+	 * userspace via KVM_SET_VCPU_EVENTS for reinjection, e.g. with NMIs
+	 * masked. The other failures still trigger KVM BUG.
+	 */
+	if (ret == -EBUSY)
+		vcpu->arch.nmi_injected = false;
+	else
+		KVM_BUG_ON(ret, vcpu->kvm);
+}
+
+static void pkvm_inject_exception(struct kvm_vcpu *vcpu)
+{
+	if (pkvm_is_protected_vcpu(vcpu))
+		return;
+
+	kvm_deliver_exception_payload(vcpu, &vcpu->arch.exception);
+
+	KVM_BUG_ON(pkvm_hypercall(inject_exception), vcpu->kvm);
+}
+
 static int pkvm_interrupt_allowed(struct kvm_vcpu *vcpu, bool for_injection)
 {
 	return pkvm_hypercall(interrupt_allowed, for_injection);
@@ -941,6 +996,9 @@ struct kvm_x86_ops pkvm_host_vt_x86_ops __initdata = {
 
 	.set_interrupt_shadow = pkvm_set_interrupt_shadow,
 	.get_interrupt_shadow = pkvm_get_interrupt_shadow,
+	.inject_irq = pkvm_inject_irq,
+	.inject_nmi = pkvm_inject_nmi,
+	.inject_exception = pkvm_inject_exception,
 	.interrupt_allowed = pkvm_interrupt_allowed,
 	.nmi_allowed = pkvm_nmi_allowed,
 	.get_nmi_mask = pkvm_get_nmi_mask,
