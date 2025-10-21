@@ -482,8 +482,12 @@ static int host_reclaim_guest_walker(struct pkvm_pgtable_visit_ctx *ctx,
 	unsigned long phys, size;
 	void *ptep = ctx->ptep;
 
-	if (!pgt_ops->pte_present(ptep))
+	if (!pgt_ops->pte_present(ptep)) {
+		/* Guest may only share its pages, not donate them. */
+		BUG_ON(pgt_ops->pte_annotated(ptep));
+
 		return 0;
+	}
 
 	phys = pgt_ops->pte_to_phys(ptep);
 	size = pgt_ops->level_to_size(ctx->level);
