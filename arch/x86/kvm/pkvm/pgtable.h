@@ -156,6 +156,8 @@ int pkvm_pgtable_unmap(struct pkvm_pgtable *pgt, unsigned long vaddr,
 		       unsigned long phys, unsigned long size);
 int pkvm_pgtable_lookup(struct pkvm_pgtable *pgt, unsigned long vaddr,
 			u64 *pte, int *level);
+int pkvm_pgtable_set_owner(struct pkvm_pgtable *pgt, unsigned long vaddr,
+			   unsigned long size, enum pkvm_owner_id owner);
 void pkvm_pgtable_lookup_range(struct pkvm_pgtable *pgt,
 			       unsigned long vaddr, unsigned long size,
 			       unsigned long *range_vaddr,
