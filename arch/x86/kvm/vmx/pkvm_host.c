@@ -1754,6 +1754,35 @@ static int pkvm_leave_smm(struct kvm_vcpu *vcpu, const union kvm_smram *smram)
 static void pkvm_enable_smi_window(struct kvm_vcpu *vcpu) {}
 #endif
 
+static int pkvm_check_emulate_instruction(struct kvm_vcpu *vcpu, int emul_type,
+					  void *insn, int insn_len)
+{
+	/*
+	 * The host can emulate instruction for npVMs but cannot for pVMs, as it
+	 * has no access to the pVM's state. Thus pVM's kernel should be
+	 * enlightened to avoid causing such vmexits. In case it is not, return
+	 * X86EMUL_RETRY_INSTR, i.e. resume the pVM without emulating. This
+	 * return value fits better than the others:
+	 *
+	 * - X86EMUL_UNHANDLEABLE would go through handle_emulation_failure(),
+	 *   which reports the emulator's fetched instruction bytes to the
+	 *   tracepoint and to userspace. As no instruction is ever fetched for
+	 *   a pVM, the fetch cache is uninitialized, i.e. it would report
+	 *   garbage bytes with a bogus length.
+	 *
+	 * - X86EMUL_PROPAGATE_FAULT requires queuing an exception, which the
+	 *   host cannot inject into a pVM either.
+	 *
+	 * TODO: With pvMMU, the page fault handler will avoid instruction
+	 * emulation for a pVM in the first place, so this will not be called
+	 * for a pVM anymore. Turn this into a WARN_ON_ONCE() then.
+	 */
+	if (pkvm_is_protected_vcpu(vcpu))
+		return X86EMUL_RETRY_INSTR;
+
+	return vmx_check_emulate_instruction(vcpu, emul_type, insn, insn_len);
+}
+
 static bool pkvm_apic_init_signal_blocked(struct kvm_vcpu *vcpu)
 {
 	/*
@@ -1902,6 +1931,7 @@ struct kvm_x86_ops pkvm_host_vt_x86_ops __initdata = {
 	.enable_smi_window = pkvm_enable_smi_window,
 #endif
 
+	.check_emulate_instruction = pkvm_check_emulate_instruction,
 	.apic_init_signal_blocked = pkvm_apic_init_signal_blocked,
 
 	.complete_emulated_msr = pkvm_complete_emulated_msr,
