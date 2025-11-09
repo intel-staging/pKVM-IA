@@ -995,6 +995,15 @@ static void pkvm_load_eoi_exitmap(struct kvm_vcpu *vcpu, u64 *eoi_exit_bitmap)
 	 BIT(APICV_INHIBIT_REASON_APIC_ID_MODIFIED) |		\
 	 BIT(APICV_INHIBIT_REASON_APIC_BASE_MODIFIED))
 
+static void pkvm_hwapic_isr_update(struct kvm_vcpu *vcpu, int max_isr)
+{
+	if (KVM_BUG_ON(!kvm_vcpu_apicv_active(vcpu), vcpu->kvm) ||
+	    pkvm_vcpu_has_protected_apic(vcpu))
+		return;
+
+	KVM_BUG_ON(pkvm_hypercall(hwapic_isr_update, max_isr), vcpu->kvm);
+}
+
 struct kvm_x86_ops pkvm_host_vt_x86_ops __initdata = {
 	.name = KBUILD_MODNAME,
 
@@ -1070,6 +1079,7 @@ struct kvm_x86_ops pkvm_host_vt_x86_ops __initdata = {
 	.load_eoi_exitmap = pkvm_load_eoi_exitmap,
 	.apicv_pre_state_restore = pi_apicv_pre_state_restore,
 	.required_apicv_inhibits = VMX_REQUIRED_APICV_INHIBITS,
+	.hwapic_isr_update = pkvm_hwapic_isr_update,
 };
 
 static struct kvm_pmc *pkvm_intel_rdpmc_ecx_to_pmc(struct kvm_vcpu *vcpu,
