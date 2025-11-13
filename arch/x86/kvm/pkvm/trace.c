@@ -10,6 +10,11 @@ static atomic_t trace_age;
 
 static DEFINE_PER_CPU(struct vmexit_perf, hvcpu_perf);
 
+static inline bool is_host_vcpu(struct kvm_vcpu *vcpu)
+{
+	return this_cpu_read(host_vcpu) == vcpu;
+}
+
 static inline struct vmexit_perf *vcpu_to_perf(struct kvm_vcpu *vcpu)
 {
 	/*
@@ -17,7 +22,7 @@ static inline struct vmexit_perf *vcpu_to_perf(struct kvm_vcpu *vcpu)
 	 * Enable the trace support for guest once the pKVM hypervisor
 	 * support running a guest vCPU.
 	 */
-	BUG_ON(this_cpu_read(host_vcpu) != vcpu);
+	BUG_ON(!is_host_vcpu(vcpu));
 
 	return this_cpu_ptr(&hvcpu_perf);
 }
@@ -26,6 +31,7 @@ static void refresh_vmexit_perf(struct vmexit_perf *perf)
 {
 	pkvm_spin_lock(&perf->lock);
 	memset(perf->data.vmexit_reasons, 0, sizeof(perf->data.vmexit_reasons));
+	memset(perf->data.hypercalls, 0, sizeof(perf->data.hypercalls));
 	pkvm_spin_unlock(&perf->lock);
 }
 
@@ -72,6 +78,7 @@ void pkvm_trace_vmexit_start(struct kvm_vcpu *vcpu)
 
 	perf = vcpu_to_perf(vcpu);
 
+	perf->rax = vcpu->arch.regs[VCPU_REGS_RAX];
 	perf->tsc = rdtsc_ordered();
 	perf->age = atomic_read(&trace_age);
 }
@@ -101,6 +108,12 @@ void pkvm_trace_vmexit_end(struct kvm_vcpu *vcpu, u32 reason)
 
 	perf->data.vmexit_reasons[reason].count++;
 	perf->data.vmexit_reasons[reason].cycles += cycles;
+
+	if (is_host_vcpu(vcpu) && reason == EXIT_REASON_VMCALL &&
+	    perf->rax < MAX_PKVM_HYPERCALLS) {
+		perf->data.hypercalls[perf->rax].count++;
+		perf->data.hypercalls[perf->rax].cycles += cycles;
+	}
 
 	pkvm_spin_unlock(&perf->lock);
 }
