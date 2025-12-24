@@ -866,6 +866,9 @@ static bool is_guest_vcpu_accessible(struct kvm_vcpu *vcpu, enum pkvm_hc hc)
 	switch (hc) {
 	case __pkvm__enable_nmi_window:
 	case __pkvm__enable_irq_window:
+	case __pkvm__interrupt_allowed:
+	case __pkvm__nmi_allowed:
+	case __pkvm__get_nmi_mask:
 		/*
 		 * The host is responsible for running vCPU, injecting
 		 * interrupts, emulating lapic etc. Always allow the related PV
@@ -1061,6 +1064,45 @@ static int pkvm_get_segment_base(struct kvm_vcpu *vcpu, int seg, u64 *data)
 	return 0;
 }
 
+static inline bool pkvm_event_injection_allowed(struct kvm_vcpu *vcpu)
+{
+	return !kvm_event_needs_reinjection(vcpu) && !vcpu->arch.exception.pending;
+}
+
+static int pkvm_interrupt_allowed(struct kvm_vcpu *vcpu, bool for_injection)
+{
+	/*
+	 * pKVM hypervisor may have its own event to inject which the host
+	 * doesn't know about, e.g. a pVM's exception or software interrupt that
+	 * needs reinjection. Tell the host that the guest cannot take this
+	 * event for now, so that the host requests an interrupt or NMI window.
+	 *
+	 * Not to return a negative value e.g., -EBUSY which represents the
+	 * interrupt could be injected but not for now, instead, return 0 to
+	 * represent the interrupt is blocked by the guest state since the guest
+	 * is going to take the pKVM hypervisor's pending event and not able to
+	 * take this one. Also the host may check again right after injecting an
+	 * interrupt (see kvm_check_and_inject_events()), which expects the
+	 * interrupt is still allowed (1) or blocked by the guest state (0)
+	 * rather than interrupt could be injected but not for now (-EBUSY).
+	 * Value 0 will make the host open interrupt window straight away and
+	 * inject this interrupt again once the guest can take it.
+	 */
+	if (for_injection && !pkvm_event_injection_allowed(vcpu))
+		return 0;
+
+	return kvm_x86_call(interrupt_allowed)(vcpu, for_injection);
+}
+
+static int pkvm_nmi_allowed(struct kvm_vcpu *vcpu, bool for_injection)
+{
+	/* Similar to pkvm_interrupt_allowed. See the comment there. */
+	if (for_injection && !pkvm_event_injection_allowed(vcpu))
+		return 0;
+
+	return kvm_x86_call(nmi_allowed)(vcpu, for_injection);
+}
+
 static int pkvm_vcpu_handle_host_hypercall(struct kvm_vcpu *hvcpu, enum pkvm_hc hc,
 					   union pkvm_hc_data *in, union pkvm_hc_data *out)
 {
@@ -1174,6 +1216,18 @@ static int pkvm_vcpu_handle_host_hypercall(struct kvm_vcpu *hvcpu, enum pkvm_hc 
 		break;
 	case __pkvm__enable_irq_window:
 		kvm_x86_call(enable_irq_window)(vcpu);
+		break;
+	case __pkvm__interrupt_allowed:
+		ret = pkvm_interrupt_allowed(vcpu, pkvm_hc_input1(hvcpu));
+		break;
+	case __pkvm__nmi_allowed:
+		ret = pkvm_nmi_allowed(vcpu, pkvm_hc_input1(hvcpu));
+		break;
+	case __pkvm__get_nmi_mask:
+		out->get_nmi_mask.data = kvm_x86_call(get_nmi_mask)(vcpu);
+		break;
+	case __pkvm__set_nmi_mask:
+		kvm_x86_call(set_nmi_mask)(vcpu, pkvm_hc_input1(hvcpu));
 		break;
 	default:
 		ret = -EINVAL;
