@@ -875,6 +875,7 @@ static bool is_guest_vcpu_accessible(struct kvm_vcpu *vcpu, enum pkvm_hc hc)
 	case __pkvm__update_cr8_intercept:
 	case __pkvm__refresh_apicv_exec_ctrl:
 	case __pkvm__load_eoi_exitmap:
+	case __pkvm__hwapic_isr_update:
 		/*
 		 * The host is responsible for running vCPU, injecting
 		 * interrupts, emulating lapic etc. Always allow the related PV
@@ -1242,6 +1243,49 @@ static void pkvm_load_eoi_exitmap(struct kvm_vcpu *vcpu, u64 eoi_exit_bitmap0,
 	kvm_x86_call(load_eoi_exitmap)(vcpu, eoi_exit_bitmap);
 }
 
+static int pkvm_hwapic_isr_update(struct kvm_vcpu *vcpu, int max_isr)
+{
+	if (!lapic_in_kernel(vcpu))
+		return -EOPNOTSUPP;
+
+	/*
+	 * SVI is only used when APICv is active, so ignore the update if APICv
+	 * is inactive in the pKVM hypervisor. In particular, when APICv gets
+	 * re-activated, the host updates the ISR via kvm_apic_update_apicv()
+	 * before refresh_apicv_exec_ctrl() tells pKVM that APICv is active.
+	 * Ignore the update in this case as well since the SVI is recomputed
+	 * when pKVM handles the KVM_REQ_APICV_UPDATE raised by
+	 * refresh_apicv_exec_ctrl().
+	 */
+	if (!vcpu->arch.apic->apicv_active)
+		return 0;
+
+	/*
+	 * The protected APIC's ISR is managed by pKVM. As a pVM with active
+	 * APICv always has the protected APIC, only an npVM's ISR can be
+	 * updated by the host.
+	 */
+	if (vcpu->arch.apic->guest_apic_protected)
+		return -EPERM;
+
+	/*
+	 * A pVM without protected APIC means the apicv is not activated, thus
+	 * it never gets past the above check.
+	 */
+	BUG_ON(pkvm_is_protected_vcpu(vcpu));
+
+	/*
+	 * -1 represents no interrupt, otherwise a valid max_isr should be in
+	 * [0-255].
+	 */
+	if (max_isr < -1 || max_isr > 0xff)
+		return -EINVAL;
+
+	kvm_x86_call(hwapic_isr_update)(vcpu, max_isr);
+
+	return 0;
+}
+
 static int pkvm_vcpu_handle_host_hypercall(struct kvm_vcpu *hvcpu, enum pkvm_hc hc,
 					   union pkvm_hc_data *in, union pkvm_hc_data *out)
 {
@@ -1395,6 +1439,9 @@ static int pkvm_vcpu_handle_host_hypercall(struct kvm_vcpu *hvcpu, enum pkvm_hc 
 	case __pkvm__load_eoi_exitmap:
 		pkvm_load_eoi_exitmap(vcpu, pkvm_hc_input1(hvcpu), pkvm_hc_input2(hvcpu),
 				      pkvm_hc_input3(hvcpu), pkvm_hc_input4(hvcpu));
+		break;
+	case __pkvm__hwapic_isr_update:
+		ret = pkvm_hwapic_isr_update(vcpu, pkvm_hc_input1(hvcpu));
 		break;
 	default:
 		ret = -EINVAL;
