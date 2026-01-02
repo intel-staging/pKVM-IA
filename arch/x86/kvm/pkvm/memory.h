@@ -165,6 +165,12 @@ static inline void pkvm_clear_memory(void *va, size_t size)
 	clflush_cache_range(va, size);
 }
 
+static inline void memcpy_from_host(void *dst, const void *src, size_t count)
+{
+	while (count--)
+		*(u8 *)dst++ = READ_ONCE(*(const u8 *)src++);
+}
+
 static inline void *pkvm_phys_to_virt(phys_addr_t phys)
 {
 	return __pkvm_va(phys);
