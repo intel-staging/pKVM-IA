@@ -340,7 +340,7 @@ static int host_mmu_map(unsigned long phys, unsigned long size, bool mmio)
 {
 	/* The vaddr == phys for the host MMU */
 	return pkvm_pgtable_map(&host_mmu, phys, phys, size,
-				host_mmu_pte_prot_rwx(mmio));
+				host_mmu_pte_prot_rwx(mmio), NULL);
 }
 
 #ifndef CONFIG_PKVM_X86_DEBUG
@@ -354,7 +354,7 @@ static int host_mmu_map_ro(unsigned long phys, unsigned long size)
 	set_host_mem_pgstate(phys, size, PKVM_PAGE_SHARED_BORROWED, PKVM_ID_HYP);
 
 	/* The vaddr == phys for the host MMU */
-	return pkvm_pgtable_map(&host_mmu, phys, phys, size, prot);
+	return pkvm_pgtable_map(&host_mmu, phys, phys, size, prot, NULL);
 }
 #endif
 
@@ -514,7 +514,7 @@ int pkvm_hyp_mmu_map(unsigned long vaddr, unsigned long phys,
 
 	vaddr &= (1ULL << boot_cpu_data.x86_virt_bits) - 1;
 
-	return pkvm_pgtable_map(&hyp_mmu, vaddr, phys, size, prot);
+	return pkvm_pgtable_map(&hyp_mmu, vaddr, phys, size, prot, NULL);
 }
 
 #ifdef CONFIG_PKVM_X86_DEBUG
@@ -839,7 +839,7 @@ void pkvm_hyp_donate_host(unsigned long phys, unsigned long size, bool clear)
 	 * behavior. So panic if it fails.
 	 */
 	BUG_ON(ret = pkvm_pgtable_map(&host_mmu, phys, phys, size,
-				      host_mmu_pte_prot_rwx(false)));
+				      host_mmu_pte_prot_rwx(false), NULL));
 
 	set_host_mem_pgstate(phys, size, PKVM_PAGE_OWNED, PKVM_ID_HOST);
 unlock:
