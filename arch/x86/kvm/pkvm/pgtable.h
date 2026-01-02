@@ -149,6 +149,7 @@ int pkvm_pgtable_unmap(struct pkvm_pgtable *pgt, unsigned long vaddr,
 		       unsigned long phys, unsigned long size);
 int pkvm_pgtable_lookup(struct pkvm_pgtable *pgt, unsigned long vaddr,
 			u64 *pte, int *level);
+void pkvm_pgtable_destroy(struct pkvm_pgtable *pgt);
 
 /*
  * Return the max size of the virtual address space that can be
