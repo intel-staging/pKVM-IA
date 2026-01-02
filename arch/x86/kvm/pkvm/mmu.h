@@ -20,4 +20,7 @@ int pkvm_host_mmu_init(void *pool_base, unsigned long pool_pages,
 int pkvm_host_mmu_handle_fault(unsigned long gpa);
 int pkvm_host_mmu_finalize(host_mmu_finalize_fn_t fn);
 
+void pkvm_guest_mmu_setup(const struct pkvm_pgtable_ops *pgt_ops,
+			  struct pkvm_pgtable_cap pgt_cap);
+
 #endif /* __PKVM_X86_MMU_H */
