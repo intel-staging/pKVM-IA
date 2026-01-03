@@ -1907,10 +1907,11 @@ static int pkvm_check_emulate_instruction(struct kvm_vcpu *vcpu, int emul_type,
 {
 	/*
 	 * The host can emulate instruction for npVMs but cannot for pVMs, as it
-	 * has no access to the pVM's state. Thus pVM's kernel should be
-	 * enlightened to avoid causing such vmexits. In case it is not, return
-	 * X86EMUL_RETRY_INSTR, i.e. resume the pVM without emulating. This
-	 * return value fits better than the others:
+	 * has no access to the pVM's state. With pKVM's guest MMU, the page
+	 * fault handler will avoid instruction emulation for a pVM in the first
+	 * place, so this is not expected to be called for a pVM. If it is, WARN
+	 * and return X86EMUL_RETRY_INSTR, to resume the pVM without emulating.
+	 * This return value fits better than the others:
 	 *
 	 * - X86EMUL_UNHANDLEABLE would go through handle_emulation_failure(),
 	 *   which reports the emulator's fetched instruction bytes to the
@@ -1920,12 +1921,8 @@ static int pkvm_check_emulate_instruction(struct kvm_vcpu *vcpu, int emul_type,
 	 *
 	 * - X86EMUL_PROPAGATE_FAULT requires queuing an exception, which the
 	 *   host cannot inject into a pVM either.
-	 *
-	 * TODO: With pvMMU, the page fault handler will avoid instruction
-	 * emulation for a pVM in the first place, so this will not be called
-	 * for a pVM anymore. Turn this into a WARN_ON_ONCE() then.
 	 */
-	if (pkvm_is_protected_vcpu(vcpu))
+	if (WARN_ON_ONCE(pkvm_is_protected_vcpu(vcpu)))
 		return X86EMUL_RETRY_INSTR;
 
 	return vmx_check_emulate_instruction(vcpu, emul_type, insn, insn_len);
