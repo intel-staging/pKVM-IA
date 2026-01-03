@@ -1669,6 +1669,50 @@ static bool __kvm_rmap_zap_gfn_range(struct kvm *kvm,
 				 start, end - 1, can_yield, true, flush);
 }
 
+#ifdef CONFIG_PKVM_X86
+static bool pkvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
+{
+	gfn_t start = range->start, end = range->end;
+
+	lockdep_assert_held_write(&kvm->mmu_lock);
+
+	if (pkvm_is_protected_vm(kvm))
+		return false;
+
+	while (start < end) {
+		struct pkvm_mapping *m;
+		int err;
+
+		/*
+		 * Since mmu_lock may be dropped when yielding, the interval tree
+		 * may be rebuilt between iterations. To walk the range safely,
+		 * retrieve the first mapping in the remaining range anew on every
+		 * iteration, rather than use for_each_pkvm_mapping().
+		 */
+		m = pkvm_mapping_iter_first(&kvm->arch.pkvm.mappings, start, end - 1);
+		if (!m)
+			break;
+
+		err = pkvm_hypercall(vm_mmu_unmap, kvm->arch.pkvm.handle,
+				     m->gfn << PAGE_SHIFT,
+				     m->nr_pages << PAGE_SHIFT);
+		WARN_ONCE(err, "pkvm unmap gfn[%llx..%llx] failed, err = %d\n",
+			  m->gfn, m->gfn + m->nr_pages, err);
+
+		start = m->gfn + m->nr_pages;
+
+		pkvm_mapping_remove(m, &kvm->arch.pkvm.mappings);
+		kfree(m);
+
+		if (range->may_block && start < end)
+			cond_resched_rwlock_write(&kvm->mmu_lock);
+	}
+
+	/* pKVM itself always flushes TLB on unmap */
+	return false;
+}
+#endif /* CONFIG_PKVM_X86 */
+
 bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	bool flush = false;
@@ -1683,6 +1727,11 @@ bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 	 */
 	lockdep_assert_once(kvm->mmu_invalidate_in_progress ||
 			    lockdep_is_held(&kvm->slots_lock));
+
+#ifdef CONFIG_PKVM_X86
+	if (/*enable_pkvm*/ 0)
+		flush = pkvm_unmap_gfn_range(kvm, range);
+#endif
 
 	if (kvm_memslots_have_rmaps(kvm))
 		flush = __kvm_rmap_zap_gfn_range(kvm, range->slot,
