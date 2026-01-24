@@ -1349,6 +1349,24 @@ static void pkvm_flush_tlb_guest(struct kvm_vcpu *vcpu)
 		KVM_BUG_ON(pkvm_hypercall(flush_tlb_guest), vcpu->kvm);
 }
 
+static bool pkvm_vcpu_needs_initialization(struct kvm_vcpu *vcpu)
+{
+	struct kvm_pkvm_vm *pkvm = &vcpu->kvm->arch.pkvm;
+	int ret = 0;
+
+	if (unlikely(pkvm_is_protected_vcpu(vcpu) && !kvm_vcpu_has_run(vcpu) &&
+		     kvm_vcpu_is_reset_bsp(vcpu))) {
+		mutex_lock(&pkvm->finalized_lock);
+		if (!pkvm->finalized)
+			ret = pkvm_hypercall(vm_finalize, pkvm->handle);
+		mutex_unlock(&pkvm->finalized_lock);
+		if (ret < 0)
+			return true;
+	}
+
+	return false;
+}
+
 static noinstr void pkvm_vcpu_enter_exit(struct kvm_vcpu *vcpu, u64 run_flags,
 					 union pkvm_hc_data *out)
 {
@@ -2009,6 +2027,7 @@ struct kvm_x86_ops pkvm_host_vt_x86_ops __initdata = {
 	.flush_tlb_gva = pkvm_flush_tlb_gva,
 	.flush_tlb_guest = pkvm_flush_tlb_guest,
 
+	.vcpu_needs_initialization = pkvm_vcpu_needs_initialization,
 	.vcpu_run = pkvm_vcpu_run,
 	.handle_exit = pkvm_handle_exit,
 	.skip_emulated_instruction = pkvm_skip_emulated_instruction,
