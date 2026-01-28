@@ -5,12 +5,10 @@
 #include "pkvm.h"
 #include "trace.h"
 
-struct perf_ctrl {
-	unsigned int age;
-	bool on;
-};
+static bool trace_on;
+static atomic_t trace_age;
+
 static DEFINE_PER_CPU(struct vmexit_perf, hvcpu_perf);
-static DEFINE_PER_CPU(struct perf_ctrl, perf_ctrl);
 
 static inline bool is_host_vcpu(struct kvm_vcpu *vcpu)
 {
@@ -29,14 +27,20 @@ static inline struct vmexit_perf *vcpu_to_perf(struct kvm_vcpu *vcpu)
 	return this_cpu_ptr(&hvcpu_perf);
 }
 
-static void refresh_vmexit_perf(struct perf_ctrl *pctrl, struct vmexit_perf *perf)
+static void refresh_vmexit_perf(struct vmexit_perf *perf)
 {
 	pkvm_spin_lock(&perf->lock);
 	memset(perf->data.vmexit_reasons, 0, sizeof(perf->data.vmexit_reasons));
 	memset(perf->data.hypercalls, 0, sizeof(perf->data.hypercalls));
 	pkvm_spin_unlock(&perf->lock);
+}
 
-	perf->age = pctrl->age;
+static void refresh_host_vm_trace(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		refresh_vmexit_perf(per_cpu_ptr(&hvcpu_perf, cpu));
 }
 
 static void copy_vmexit_perf_data(struct perf_data *dst, struct vmexit_perf *perf)
@@ -63,37 +67,40 @@ static void copy_host_vm_trace(void *dst, unsigned long size)
 
 void pkvm_trace_vmexit_start(struct kvm_vcpu *vcpu)
 {
-	struct perf_ctrl *pctrl = this_cpu_ptr(&perf_ctrl);
 	struct vmexit_perf *perf;
 
-	if (!pctrl->on)
+	/*
+	 * Read trace_on before trace_age. Pairs with smp_store_release() in
+	 * pkvm_enable_vmexit_trace().
+	 */
+	if (likely(!smp_load_acquire(&trace_on)))
 		return;
 
 	perf = vcpu_to_perf(vcpu);
-	if (pctrl->age != perf->age)
-		refresh_vmexit_perf(pctrl, perf);
 
 	perf->rax = vcpu->arch.regs[VCPU_REGS_RAX];
 	perf->tsc = rdtsc_ordered();
+	perf->age = atomic_read(&trace_age);
 }
 
 void pkvm_trace_vmexit_end(struct kvm_vcpu *vcpu, u32 reason)
 {
-	struct perf_ctrl *pctrl = this_cpu_ptr(&perf_ctrl);
 	struct vmexit_perf *perf;
 	unsigned long long cycles;
 
-	if (!pctrl->on)
+	/*
+	 * Read trace_on before trace_age. Pairs with smp_store_release() in
+	 * pkvm_enable_vmexit_trace().
+	 */
+	if (likely(!smp_load_acquire(&trace_on)))
 		return;
 
 	if (reason >= MAX_EXIT_REASONS)
 		return;
 
 	perf = vcpu_to_perf(vcpu);
-	if (pctrl->age != perf->age) {
-		refresh_vmexit_perf(pctrl, perf);
+	if (perf->age != atomic_read(&trace_age))
 		return;
-	}
 
 	cycles = rdtsc_ordered() - perf->tsc;
 
@@ -122,14 +129,17 @@ void pkvm_vcpu_perf_init(struct kvm_vcpu *vcpu)
 
 void pkvm_enable_vmexit_trace(bool en)
 {
-	struct perf_ctrl *pctrl = this_cpu_ptr(&perf_ctrl);
+	if (en) {
+		refresh_host_vm_trace();
 
-	if (en && !pctrl->on) {
-		pctrl->age++;
-		pctrl->on = true;
-	} else if (!en && pctrl->on) {
-		pctrl->on = false;
+		atomic_inc(&trace_age);
 	}
+
+	/*
+	 * Update trace_on after updating trace_age. Pairs with smp_load_acquire()
+	 * in pkvm_trace_vmexit_start()/pkvm_trace_vmexit_end().
+	 */
+	smp_store_release(&trace_on, en);
 }
 
 int pkvm_dump_vmexit_trace(phys_addr_t phys, unsigned long size)
