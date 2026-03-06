@@ -71,6 +71,20 @@ struct pkvm_vm {
 /* The pkvm_vm structure size w/o struct kvm */
 #define PKVM_VM_BASE_SIZE		offsetof(struct pkvm_vm, kvm)
 
+/*
+ * pVMs that rely on software interrupts (e.g. int 0x80 in Linux pVMs with
+ * IA32 emulation enabled) are prone to attacks from the host maliciously
+ * injecting an external interrupt with the same vector. To mitigate such
+ * attacks, a pVM needs to reliably distinguish between software and external
+ * interrupts by reading the APIC ISR, which requires protected APIC.
+ * So require protected APIC for pVMs. Note that it requires APICv support in
+ * hardware.
+ *
+ * An alternative would be to require pVMs to not use software interrupts,
+ * e.g. to disable IA32 emulation.
+ */
+#define pkvm_require_protected_apic	true
+
 static inline struct pkvm_vm *to_pkvm(struct kvm *kvm)
 {
 	/*

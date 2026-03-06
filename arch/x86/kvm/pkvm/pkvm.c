@@ -440,6 +440,11 @@ static int __vcpu_create(struct kvm *kvm, struct kvm_vcpu *vcpu, struct fpstate 
 		return ret;
 	}
 
+	if (!shared_apic && pkvm_is_protected_vm(kvm) && pkvm_require_protected_apic) {
+		pkvm_spin_unlock(&pkvm_vm->lock);
+		return -EINVAL;
+	}
+
 	if ((shared_apic != NULL) ^ irqchip_in_kernel(kvm)) {
 		pkvm_spin_unlock(&pkvm_vm->lock);
 		return -EINVAL;

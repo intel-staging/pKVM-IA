@@ -9051,6 +9051,10 @@ __init int vmx_hardware_setup(void)
 
 	if (!cpu_has_vmx_apicv())
 		enable_apicv = 0;
+#ifdef __PKVM_HYP__
+	if (!enable_apicv && pkvm_require_protected_apic)
+		return -EOPNOTSUPP;
+#endif
 	if (!enable_apicv)
 		vt_x86_ops.sync_pir_to_irr = NULL;
 
