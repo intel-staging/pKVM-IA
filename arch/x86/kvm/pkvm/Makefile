@@ -22,7 +22,7 @@ fpu				:= ../../kernel/fpu
 pkvm-hyp-y			+= $(fpu)/core.o $(fpu)/xstate.o
 
 pkvm-lib			:= lib
-pkvm-hyp-y			+= $(pkvm-lib)/find_bit.o
+pkvm-hyp-y			+= $(pkvm-lib)/find_bit.o $(pkvm-lib)/printf.o
 
 kernel-x86-lib			:= ../../lib
 pkvm-hyp-y			+= $(kernel-x86-lib)/memset_64.o
