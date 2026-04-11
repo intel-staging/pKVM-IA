@@ -40,6 +40,7 @@ static inline void arch_leave_lazy_mmu_mode(void) {}
 #endif
 
 #define NOTRACE
+#define __NO_FORTIFY
 
 /*
  * Avoid undefining the below options, as it would change the layout of some
