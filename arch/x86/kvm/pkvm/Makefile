@@ -42,6 +42,8 @@ pkvm-hyp-y			+= $(kernel-lib)/string.o $(kernel-lib)/ctype.o \
 				   $(kernel-lib)/sort.o
 pkvm-hyp-$(CONFIG_LIST_HARDENED) += $(kernel-lib)/list_debug.o
 
+CFLAGS_REMOVE_$(kernel-lib)/string.pkvm.o := -D__NO_FORTIFY
+
 kvm				:= ..
 pkvm-hyp-y			+= $(kvm)/x86.o $(kvm)/msrs.o $(kvm)/cpuid.o \
 				   $(kvm)/mtrr.o $(kvm)/lapic.o $(kvm)/regs.o
