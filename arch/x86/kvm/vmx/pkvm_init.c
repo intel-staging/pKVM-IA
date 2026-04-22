@@ -8,6 +8,7 @@
 #include <asm/e820/api.h>
 #include <asm/kvm_pkvm.h>
 #include <asm/msr.h>
+#include <asm/setup.h>
 #include <asm/virt.h>
 #include "vmx.h"
 
@@ -132,6 +133,8 @@ static __init void pkvm_setup_syms(void)
 	pkvm_sym(enable_ipiv) = enable_ipiv;
 	pkvm_sym(enable_vpid) = enable_vpid;
 	pkvm_sym(enable_cet) = enable_cet;
+
+	pkvm_sym(kaslr_offset_val) = kaslr_offset();
 }
 
 static __init int pkvm_setup_host_vmcs_config(void)

@@ -39,6 +39,8 @@ __visible bool virt_rebooting;
 bool __read_mostly enable_pmu = true;
 bool __read_mostly enable_mediated_pmu;
 
+unsigned long kaslr_offset_val;
+
 /*
  * similarly pmu.c is not compiled. define kvm_mmu_cap here for the use
  * in cpuid.c
