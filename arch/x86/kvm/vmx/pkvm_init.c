@@ -1373,6 +1373,12 @@ int __init vmx_pkvm_init(void)
 		goto out;
 	}
 
+	if (!tsc_khz) {
+		pr_err("TSC frequency not calibrated\n");
+		ret = -ENODEV;
+		goto out;
+	}
+
 	if (!pkvm_mem_base || !pkvm_mem_size) {
 		pr_err("required memory not reserved\n");
 		goto out;
