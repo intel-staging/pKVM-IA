@@ -404,6 +404,13 @@ unshare_apic:
 	return ret;
 }
 
+/*
+ * TODO: simplify the code by consolidating pkvm_vm_finalize() and
+ * vm_post_init(). I.e. instead of finalizing the VM before running the first
+ * vCPU and using a dedicated hypercall for that, finalize it when creating the
+ * first vCPU, same way as the setup in vm_post_init(), and then combine
+ * vm_post_init() into pkvm_vm_finalize().
+ */
 static int pkvm_vm_finalize(int vm_handle)
 {
 	struct kvm *kvm, *shared_kvm;
