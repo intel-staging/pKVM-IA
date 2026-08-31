@@ -20,6 +20,9 @@ DEFINE_PER_CPU(struct pkvm_pcpu *, phys_cpu);
 DEFINE_PER_CPU(struct kvm_vcpu *, host_vcpu);
 DEFINE_PER_CPU(bool, host_vcpu_fixup);
 
+phys_addr_t pkvm_ramoops_console_pa;
+size_t pkvm_ramoops_console_size;
+
 /*
  * Needed by kvm_spurious_fault() which is a generic fault function for the
  * vendor operations, e.g., vmx ops or svm ops. The pKVM hypervisor doesn't
