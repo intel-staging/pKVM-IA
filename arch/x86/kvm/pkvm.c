@@ -12,6 +12,8 @@ bool __read_mostly enable_pkvm;
 
 phys_addr_t pkvm_mem_base;
 phys_addr_t pkvm_mem_size;
+phys_addr_t pkvm_mem32_base;
+phys_addr_t pkvm_mem32_size;
 
 bool pvmfw_present;
 phys_addr_t pvmfw_base;
@@ -105,11 +107,24 @@ void __init pkvm_reserve(void)
 		}
 	}
 
+	pkvm_mem32_size = pkvm_gsmi_pages() << PAGE_SHIFT;
+	pkvm_mem32_base = memblock_phys_alloc_range(pkvm_mem32_size, PAGE_SIZE,
+						    0, U32_MAX);
+	if (!pkvm_mem32_base) {
+		kvm_err("Failed to reserve pkvm 32-bit memory\n");
+		goto free_mem;
+	}
+
 	kvm_info("Reserved %llu MiB at 0x%llx for pkvm\n", pkvm_mem_size >> 20,
 		 pkvm_mem_base);
 
+	kvm_info("Reserved %llu KiB at 0x%llx for pkvm gsmi\n", pkvm_mem32_size >> 10,
+		 pkvm_mem32_base);
 	return;
 
+free_mem:
+	memblock_phys_free(pkvm_mem_base, pkvm_mem_size);
+	pkvm_mem_base = 0;
 disable:
 	pkvm_mem_size = 0;
 	enable_pkvm = false;
