@@ -308,6 +308,9 @@ struct kvm_vmx {
 	gpa_t ept_identity_map_addr;
 	/* Posted Interrupt Descriptor (PID) table for IPI virtualization */
 	u64 *pid_table;
+#ifdef CONFIG_PKVM_INTEL
+	unsigned long *io_bitmap;
+#endif
 };
 
 static __always_inline struct vcpu_vt *to_vt(struct kvm_vcpu *vcpu)
