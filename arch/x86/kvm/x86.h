@@ -166,6 +166,11 @@ static inline bool kvm_can_set_cpuid_and_feature_msrs(struct kvm_vcpu *vcpu)
 	return vcpu->arch.last_vmentry_cpu == -1 && !is_guest_mode(vcpu);
 }
 
+static inline bool kvm_vcpu_has_run(struct kvm_vcpu *vcpu)
+{
+	return vcpu->arch.last_vmentry_cpu != -1;
+}
+
 /*
  * WARN if a nested VM-Enter is pending completion, and userspace hasn't gained
  * control since the nested VM-Enter was initiated (in which case, userspace
