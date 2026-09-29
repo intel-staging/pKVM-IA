@@ -92,6 +92,12 @@
 #define MSR_PPIN_CTL			0x0000004e
 #define MSR_PPIN			0x0000004f
 
+#define MSR_IA32_MISC_PACKAGE_CTLS	0x000000bc
+#define MISC_PACKAGE_CTLS_ENERGY_FILTERING_EN	BIT(0)	/*
+							 * Report filtered processor
+							 * power consumption data
+							 */
+
 #define MSR_IA32_PERFCTR0		0x000000c1
 #define MSR_IA32_PERFCTR1		0x000000c2
 #define MSR_FSB_FREQ			0x000000cd
@@ -150,6 +156,11 @@
 #define ARCH_CAP_TAA_NO			BIT(8)	/*
 						 * Not susceptible to
 						 * TSX Async Abort (TAA) vulnerabilities.
+						 */
+#define ARCH_CAP_ENERGY_FILTERING_CTL	BIT(11) /*
+						 * Allow software to set and read
+						 * MSR_IA32_MISC_PACKAGE_CTLS[0]
+						 * (ENERGY_FILTERING_ENABLE) bit.
 						 */
 #define ARCH_CAP_SBDR_SSDP_NO		BIT(13)	/*
 						 * Not susceptible to SBDR and SSDP
