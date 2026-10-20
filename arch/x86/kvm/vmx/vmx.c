@@ -9721,6 +9721,10 @@ __init int vmx_hardware_setup(void)
 	if (!cpu_has_ept_mbec() || !enable_ept)
 		enable_mbec = 0;
 
+#ifdef __PKVM_HYP__
+	enable_mbec = 0;
+#endif
+
 	if (!cpu_has_vmx_unrestricted_guest() || !enable_ept)
 #ifndef __PKVM_HYP__
 		enable_unrestricted_guest = 0;
@@ -9948,6 +9952,7 @@ static void __init do_vmx_pkvm_init(void)
 		enable_sgx = false;
 #endif
 		allow_smaller_maxphyaddr = false;
+		enable_mbec = 0;
 
 		/*
 		 * Below features are required by the pKVM. See the checks in
