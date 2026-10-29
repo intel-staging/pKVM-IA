@@ -503,6 +503,10 @@ static int vm_post_init(struct kvm *kvm)
 		kvm->arch.disabled_exits = shared_kvm->arch.disabled_exits;
 	}
 
+	if (kvm_caps.has_bus_lock_exit)
+		kvm->arch.bus_lock_detection_enabled =
+			*(u8 *)&shared_kvm->arch.bus_lock_detection_enabled;
+
 	pkvm_vm->post_init_done = true;
 	return 0;
 }
