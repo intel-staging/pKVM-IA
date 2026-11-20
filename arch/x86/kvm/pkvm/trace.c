@@ -37,6 +37,24 @@ static void refresh_host_vm_trace(void)
 		refresh_vmexit_perf(per_cpu_ptr(&hvcpu_perf, cpu));
 }
 
+static int __refresh_guest_vm_trace(struct pkvm_vm *vm, void *param)
+{
+	struct kvm_vcpu *vcpu;
+	int i;
+
+	pkvm_spin_lock(&vm->lock);
+	for_each_pkvm_guest_vcpu(i, vcpu, vm)
+		refresh_vmexit_perf(&to_pkvm_vcpu(vcpu)->perf);
+	pkvm_spin_unlock(&vm->lock);
+
+	return 0;
+}
+
+static void refresh_guest_vm_trace(void)
+{
+	pkvm_walk_each_vm(__refresh_guest_vm_trace, NULL);
+}
+
 static void copy_vmexit_perf_data(struct perf_data *dst, struct vmexit_perf *perf)
 {
 	pkvm_spin_lock(&perf->lock);
@@ -44,19 +62,67 @@ static void copy_vmexit_perf_data(struct perf_data *dst, struct vmexit_perf *per
 	pkvm_spin_unlock(&perf->lock);
 }
 
-static void copy_host_vm_trace(void *dst, unsigned long size)
+static void copy_host_vm_trace(void **dst, unsigned long *size)
 {
 	struct vmexit_perf *perf;
 	int cpu;
 
 	for_each_possible_cpu(cpu) {
 		perf = per_cpu_ptr(&hvcpu_perf, cpu);
-		if (size >= sizeof(struct perf_data)) {
-			copy_vmexit_perf_data(dst, perf);
-			dst += sizeof(struct perf_data);
-			size -= sizeof(struct perf_data);
+		if (*size >= sizeof(struct perf_data)) {
+			copy_vmexit_perf_data(*dst, perf);
+			*dst += sizeof(struct perf_data);
+			*size -= sizeof(struct perf_data);
 		}
 	}
+}
+
+struct copy_arg {
+	int vm_handle;
+	void *dst;
+	unsigned long size;
+};
+
+static int __copy_guest_vm_trace(struct pkvm_vm *vm, void *param)
+{
+	struct copy_arg *arg = param;
+	struct kvm_vcpu *vcpu;
+	int i;
+
+	if (arg->vm_handle != PKVM_HOST_VM_HANDLE &&
+	    arg->vm_handle != vm->kvm.arch.pkvm.handle)
+		return 0;
+
+	pkvm_spin_lock(&vm->lock);
+	for_each_pkvm_guest_vcpu(i, vcpu, vm) {
+		if (arg->size < sizeof(struct perf_data)) {
+			pkvm_spin_unlock(&vm->lock);
+			return -ENOSPC;
+		}
+
+		copy_vmexit_perf_data(arg->dst, &to_pkvm_vcpu(vcpu)->perf);
+		arg->dst += sizeof(struct perf_data);
+		arg->size -= sizeof(struct perf_data);
+	}
+	pkvm_spin_unlock(&vm->lock);
+
+	/*
+	 * If vm_handle != PKVM_HOST_VM_HANDLE, it means the host wants to get
+	 * the trace for a specific guest VM, and the pKVM can stop dumping the
+	 * other guest VM's trace. Otherwise, the pKVM will continue.
+	 */
+	return arg->vm_handle != PKVM_HOST_VM_HANDLE;
+}
+
+static void copy_guest_vm_trace(int vm_handle, void *dst, unsigned long size)
+{
+	struct copy_arg arg = {
+		.vm_handle = vm_handle,
+		.dst = dst,
+		.size = size,
+	};
+
+	pkvm_walk_each_vm(__copy_guest_vm_trace, &arg);
 }
 
 void pkvm_trace_vmexit_start(struct kvm_vcpu *vcpu)
@@ -126,6 +192,7 @@ void pkvm_enable_vmexit_trace(bool en)
 {
 	if (en) {
 		refresh_host_vm_trace();
+		refresh_guest_vm_trace();
 
 		atomic_inc(&trace_age);
 	}
@@ -137,9 +204,10 @@ void pkvm_enable_vmexit_trace(bool en)
 	smp_store_release(&trace_on, en);
 }
 
-int pkvm_dump_vmexit_trace(phys_addr_t phys, unsigned long size)
+int pkvm_dump_vmexit_trace(phys_addr_t phys, unsigned long size, int vm_handle)
 {
 	int ret = pkvm_host_share_hyp(phys, size);
+	unsigned long dst_size = size;
 	void *dst = __pkvm_va(phys);
 
 	if (ret)
@@ -147,7 +215,10 @@ int pkvm_dump_vmexit_trace(phys_addr_t phys, unsigned long size)
 
 	memset(dst, 0, size);
 
-	copy_host_vm_trace(dst, size);
+	if (vm_handle == PKVM_HOST_VM_HANDLE)
+		copy_host_vm_trace(&dst, &dst_size);
+
+	copy_guest_vm_trace(vm_handle, dst, dst_size);
 
 	pkvm_host_unshare_hyp(phys, size);
 
