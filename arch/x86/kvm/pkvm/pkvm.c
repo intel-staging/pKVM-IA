@@ -660,6 +660,8 @@ static int __vcpu_create(struct kvm *kvm, struct kvm_vcpu *vcpu, struct fpstate 
 	if (ret)
 		goto unsetup_lapic;
 
+	pkvm_vcpu_perf_init(vcpu);
+
 	__vcpu_post_create(vcpu);
 
 	return 0;
