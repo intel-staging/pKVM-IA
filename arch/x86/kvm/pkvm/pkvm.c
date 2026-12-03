@@ -469,7 +469,7 @@ static int vm_post_init(struct kvm *kvm)
 	kvm->arch.max_vcpu_ids = max_vcpu_ids;
 	kvm->arch.bsp_vcpu_id = bsp_vcpu_id;
 
-	if (!pkvm_is_protected_vm(kvm))
+	if (!pkvm_is_protected_vm(kvm)) {
 		/*
 		 * The host VMM can disable quirks via KVM_CAP_DISABLE_QUIRKS(2) after a
 		 * VM is created, so take the npVM's disabled quirks here.
@@ -480,6 +480,9 @@ static int vm_post_init(struct kvm *kvm)
 		 * changed.
 		 */
 		kvm->arch.disabled_quirks |= disabled_quirks;
+
+		kvm->arch.disabled_exits = shared_kvm->arch.disabled_exits;
+	}
 
 	pkvm_vm->post_init_done = true;
 	return 0;
