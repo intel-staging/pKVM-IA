@@ -5,6 +5,7 @@
 #include "trace.h"
 
 static bool trace_on;
+static atomic_t trace_age;
 
 static DEFINE_PER_CPU(struct vmexit_perf, hvcpu_perf);
 
@@ -20,16 +21,36 @@ static inline struct vmexit_perf *vcpu_to_perf(struct kvm_vcpu *vcpu)
 	return this_cpu_ptr(&hvcpu_perf);
 }
 
+static void refresh_vmexit_perf(struct vmexit_perf *perf)
+{
+	pkvm_spin_lock(&perf->lock);
+	memset(perf->data.vmexit_reasons, 0, sizeof(perf->data.vmexit_reasons));
+	pkvm_spin_unlock(&perf->lock);
+}
+
+static void refresh_host_vm_trace(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		refresh_vmexit_perf(per_cpu_ptr(&hvcpu_perf, cpu));
+}
+
 void pkvm_trace_vmexit_start(struct kvm_vcpu *vcpu)
 {
 	struct vmexit_perf *perf;
 
-	if (likely(!READ_ONCE(trace_on)))
+	/*
+	 * Read trace_on before trace_age. Pairs with smp_store_release() in
+	 * pkvm_enable_vmexit_trace().
+	 */
+	if (likely(!smp_load_acquire(&trace_on)))
 		return;
 
 	perf = vcpu_to_perf(vcpu);
 
 	perf->tsc = rdtsc_ordered();
+	perf->age = atomic_read(&trace_age);
 }
 
 void pkvm_trace_vmexit_end(struct kvm_vcpu *vcpu, u32 reason)
@@ -37,13 +58,19 @@ void pkvm_trace_vmexit_end(struct kvm_vcpu *vcpu, u32 reason)
 	struct vmexit_perf *perf;
 	unsigned long long cycles;
 
-	if (likely(!READ_ONCE(trace_on)))
+	/*
+	 * Read trace_on before trace_age. Pairs with smp_store_release() in
+	 * pkvm_enable_vmexit_trace().
+	 */
+	if (likely(!smp_load_acquire(&trace_on)))
 		return;
 
 	if (reason >= MAX_EXIT_REASONS)
 		return;
 
 	perf = vcpu_to_perf(vcpu);
+	if (perf->age != atomic_read(&trace_age))
+		return;
 
 	cycles = rdtsc_ordered() - perf->tsc;
 
@@ -62,4 +89,19 @@ void pkvm_vcpu_perf_init(struct kvm_vcpu *vcpu)
 	perf->data.vcpu_id = vcpu->vcpu_id;
 
 	pkvm_spin_lock_init(&perf->lock);
+}
+
+void pkvm_enable_vmexit_trace(bool en)
+{
+	if (en) {
+		refresh_host_vm_trace();
+
+		atomic_inc(&trace_age);
+	}
+
+	/*
+	 * Update trace_on after updating trace_age. Pairs with smp_load_acquire()
+	 * in pkvm_trace_vmexit_start()/pkvm_trace_vmexit_end().
+	 */
+	smp_store_release(&trace_on, en);
 }
