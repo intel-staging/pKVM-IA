@@ -42,6 +42,21 @@ out_vmcs:
 	return -ENOMEM;
 }
 
+/*
+ * Check whether the vCPU has a protected APIC. pKVM sets up the protected APIC
+ * for a protected vCPU with an in-kernel LAPIC when APICv is enabled, see
+ * setup_vcpu_lapic() in the pKVM hypervisor.
+ *
+ * Don't check the host's guest_apic_protected instead: it is only set after
+ * the vCPU runs for the first time (see pkvm_vcpu_run()), so it doesn't tell
+ * whether the APIC is protected before that, while e.g. hwapic_isr_update,
+ * sync_pir_to_irr and refresh_apicv_exec_ctrl can already be called.
+ */
+static bool pkvm_vcpu_has_protected_apic(struct kvm_vcpu *vcpu)
+{
+	return lapic_in_kernel(vcpu) && pkvm_is_protected_vcpu(vcpu) && enable_apicv;
+}
+
 static int pkvm_check_processor_compat(void)
 {
 	return pkvm_hypercall(check_processor_compatibility);
@@ -139,7 +154,9 @@ static int pkvm_vcpu_create(struct kvm_vcpu *vcpu)
 	vcpu_size = PKVM_VMX_VCPU_SIZE;
 	if (pkvm_is_protected_vcpu(vcpu))
 		vcpu_size += KVM_MCE_SIZE + KVM_MCI_CTL2_SIZE;
-	if (lapic_in_kernel(vcpu))
+	if (pkvm_vcpu_has_protected_apic(vcpu))
+		vcpu_size += sizeof(struct kvm_lapic) + PAGE_SIZE;
+	else if (lapic_in_kernel(vcpu))
 		vcpu_size += sizeof(struct kvm_lapic);
 
 	ret = -ENOMEM;
