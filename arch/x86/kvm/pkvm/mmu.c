@@ -1017,7 +1017,7 @@ int pkvm_host_mmu_finalize(host_mmu_finalize_fn_t fn)
 
 int pkvm_host_mmu_handle_fault(unsigned long gpa)
 {
-	struct range range, cur;
+	unsigned long start;
 	int level, ret;
 	u64 pte;
 
@@ -1026,7 +1026,7 @@ int pkvm_host_mmu_handle_fault(unsigned long gpa)
 	 * during initialization, except for the MMIO in the high-end addresses.
 	 * Handle MMIO only.
 	 */
-	if (pkvm_find_addr_range(gpa, &range)) {
+	if (!is_mmio_range(PAGE_ALIGN_DOWN(gpa), PAGE_SIZE)) {
 		pkvm_err_ratelimited("Host access to protected memory at 0x%lx\n", gpa);
 		return -EPERM;
 	}
@@ -1049,9 +1049,7 @@ int pkvm_host_mmu_handle_fault(unsigned long gpa)
 	}
 
 	if (host_mmu.pgt_ops->pte_annotated(&pte)) {
-		pkvm_err_ratelimited("Host access to %s at 0x%lx\n",
-				     is_pvmfw(gpa) ? "pvmfw memory" : "protected MMIO",
-				     gpa);
+		pkvm_err_ratelimited("Host access to protected MMIO at 0x%lx\n", gpa);
 		pkvm_host_mmu_unlock();
 		return -EPERM;
 	}
@@ -1070,17 +1068,16 @@ int pkvm_host_mmu_handle_fault(unsigned long gpa)
 			continue;
 
 		size = host_mmu.pgt_ops->level_to_size(level);
-		cur.start = ALIGN_DOWN(gpa, size);
-		cur.end = cur.start + size - 1;
+		start = ALIGN_DOWN(gpa, size);
 
-		if (range_contains(&range, &cur)) {
+		if (is_mmio_range(start, size)) {
 			/*
 			 * TODO: In case the host mmu free pages are not
 			 * enough, -ENOMEM will be returned. This could be
 			 * handled by unmaping some other MMIO mapped for the
 			 * host VM to reclaim some mmu pages and try again.
 			 */
-			ret = host_mmu_map(cur.start, size, true);
+			ret = host_mmu_map(start, size, true);
 			break;
 		}
 	}

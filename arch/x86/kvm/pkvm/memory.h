@@ -10,6 +10,7 @@
 #include <asm/kvm_pkvm.h>
 #include <asm/page.h>
 #include <asm/pkvm_image.h>
+#include <asm/processor.h>
 #include "mem_protect.h"
 
 #define __pkvm_pa		__pa
@@ -93,12 +94,6 @@ static inline void pkvm_set_page_refcounted(struct pkvm_page *p)
 	p->refcount = 1;
 }
 
-static inline bool is_pvmfw(unsigned long phys)
-{
-	return pvmfw_present && (phys >= pvmfw_base) &&
-				(phys < pvmfw_base + pvmfw_size);
-}
-
 static inline bool is_pvmfw_range(unsigned long phys, unsigned long size)
 {
 	return pvmfw_present && (phys >= pvmfw_base) &&
@@ -144,6 +139,13 @@ static inline bool is_mmio_range(unsigned long phys, unsigned long size)
 	 * However it shouldn't be treated as MMIO either.
 	 */
 	if (overlaps_pvmfw(phys, size))
+		return false;
+
+	/*
+	 * Above the physical address width, MKTME takes the address bits as a
+	 * KeyID, so such an address aliases memory.
+	 */
+	if (target.end >= BIT_ULL(boot_cpu_data.x86_phys_bits))
 		return false;
 
 	if (pkvm_find_addr_range(phys, &range))
