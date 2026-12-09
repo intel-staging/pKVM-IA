@@ -359,7 +359,11 @@ int __init pkvm_gsmi_init(void)
 	if (!dmi_check_system(gsmi_dmi_table))
 		return 0;
 
-	if (!acpi_gbl_FADT.smi_command || acpi_gbl_FADT.smi_command > U16_MAX) {
+	/* SMI_CMD=0 indicates that Coreboot disabled SMM. */
+	if (!acpi_gbl_FADT.smi_command)
+		return 0;
+
+	if (acpi_gbl_FADT.smi_command > U16_MAX) {
 		pr_err("pkvm: invalid smi command port 0x%x\n",
 		       acpi_gbl_FADT.smi_command);
 		return -EINVAL;
