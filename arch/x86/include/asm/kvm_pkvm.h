@@ -53,6 +53,8 @@ struct pkvm_mem_info {
 	u64 prot;
 };
 
+#define PKVM_HOST_VM_HANDLE	INT_MAX
+
 #define TO_PKVM_HC(f)		CONCATENATE(__pkvm__, f)
 
 enum pkvm_hc {
@@ -128,6 +130,11 @@ union pkvm_hc_data {
 	struct {
 		unsigned long reqs_to_host;
 #define HOST_HANDLE_EXIT			0
+#define HOST_HANDLE_GUESTDBG_SINGLESTEP		1
+#define HOST_INIT_MMU				2
+#define HOST_RESET_MMU				3
+#define HOST_APF_READY				4
+#define HOST_TRIPLE_FAULT			5
 	} vcpu_run;
 	struct {
 		u64 data[PKVM_HC_DATA_MAX_NUM];
@@ -349,6 +356,11 @@ extern unsigned int pkvm_sym(tsc_khz);
 extern struct fpu_state_config pkvm_sym(fpu_kernel_cfg);
 extern struct fpu_state_config pkvm_sym(fpu_user_cfg);
 DECLARE_STATIC_KEY_FALSE(pkvm_sym(__fpu_state_size_dynamic));
+
+extern bool __read_mostly pkvm_sym(enable_apicv);
+extern bool __read_mostly pkvm_sym(enable_ipiv);
+extern bool __read_mostly pkvm_sym(enable_vpid);
+extern bool __read_mostly pkvm_sym(enable_cet);
 
 PKVM_DECLARE(void *, pkvm_early_alloc_page, (void));
 PKVM_DECLARE(void *, pkvm_early_alloc_contig, (unsigned int nr_pages));

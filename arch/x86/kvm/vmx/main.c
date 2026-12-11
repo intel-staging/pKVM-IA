@@ -963,8 +963,8 @@ struct kvm_x86_ops vt_x86_ops __initdata = {
 #endif
 	.vcpu_run = vt_op(vcpu_run),
 	.handle_exit = vt_op(handle_exit),
-#ifndef __PKVM_HYP__
 	.skip_emulated_instruction = vmx_skip_emulated_instruction,
+#ifndef __PKVM_HYP__
 	.update_emulated_instruction = vmx_update_emulated_instruction,
 	.unhandleable_emulation_required = vt_op(unhandleable_emulation_required),
 #endif
@@ -1015,9 +1015,9 @@ struct kvm_x86_ops vt_x86_ops __initdata = {
 
 	.vcpu_after_set_cpuid = vt_op(vcpu_after_set_cpuid),
 
-#ifndef __PKVM_HYP__
 	.has_wbinvd_exit = cpu_has_vmx_wbinvd_exit,
 
+#ifndef __PKVM_HYP__
 	.get_l2_tsc_offset = vt_op(get_l2_tsc_offset),
 	.get_l2_tsc_multiplier = vt_op(get_l2_tsc_multiplier),
 #endif
@@ -1059,9 +1059,9 @@ struct kvm_x86_ops vt_x86_ops __initdata = {
 #endif
 
 	.recalc_intercepts = vt_op(recalc_intercepts),
-#ifndef __PKVM_HYP__
 	.complete_emulated_msr = vt_op(complete_emulated_msr),
 
+#ifndef __PKVM_HYP__
 	.vcpu_deliver_sipi_vector = kvm_vcpu_deliver_sipi_vector,
 
 	.get_untagged_addr = vmx_get_untagged_addr,
@@ -1103,6 +1103,12 @@ static int __init vt_init(void)
 	r = vmx_init();
 	if (r)
 		return r;
+
+#ifdef CONFIG_KVM_INTEL_TDX
+	/* TDX is not supported when pKVM is enabled. */
+	if (enable_pkvm)
+		enable_tdx = false;
+#endif
 
 	/*
 	 * TDX and VMX have different vCPU structures.  Calculate the

@@ -187,6 +187,8 @@ static int pkvm_vm_init(phys_addr_t host_kvm_pa, phys_addr_t pkvm_vm_pa)
 	 */
 	kvm->arch.guest_can_read_msr_platform_info = true;
 
+	kvm->arch.apic_bus_cycle_ns = APIC_BUS_CYCLE_NS_DEFAULT;
+
 	ret = kvm_x86_call(vm_init)(kvm);
 	if (ret)
 		goto undonate;
@@ -434,6 +436,7 @@ static int vm_post_init(struct kvm *kvm)
 	enum kvm_irqchip_mode irqchip_mode;
 	u32 max_vcpu_ids, bsp_vcpu_id;
 	u64 disabled_quirks = 0;
+	u64 apic_bus_cycle_ns;
 
 	if (pkvm_vm->post_init_done)
 		return 0;
@@ -458,6 +461,10 @@ static int vm_post_init(struct kvm *kvm)
 	if (bsp_vcpu_id >= max_vcpu_ids)
 		return -EINVAL;
 
+	apic_bus_cycle_ns = READ_ONCE(shared_kvm->arch.apic_bus_cycle_ns);
+	if (!apic_bus_cycle_ns)
+		return -EINVAL;
+
 	if (!pkvm_is_protected_vm(kvm)) {
 		disabled_quirks = READ_ONCE(shared_kvm->arch.disabled_quirks);
 		if (disabled_quirks & ~kvm_caps.supported_quirks)
@@ -479,6 +486,7 @@ static int vm_post_init(struct kvm *kvm)
 	kvm->arch.irqchip_mode = irqchip_mode;
 	kvm->arch.max_vcpu_ids = max_vcpu_ids;
 	kvm->arch.bsp_vcpu_id = bsp_vcpu_id;
+	kvm->arch.apic_bus_cycle_ns = apic_bus_cycle_ns;
 
 	if (!pkvm_is_protected_vm(kvm)) {
 		/*
@@ -493,6 +501,20 @@ static int vm_post_init(struct kvm *kvm)
 		kvm->arch.disabled_quirks |= disabled_quirks;
 
 		kvm->arch.disabled_exits = shared_kvm->arch.disabled_exits;
+	}
+
+	if (kvm_caps.has_bus_lock_exit)
+		kvm->arch.bus_lock_detection_enabled =
+			*(u8 *)&shared_kvm->arch.bus_lock_detection_enabled;
+
+	if (kvm_caps.has_notify_vmexit) {
+		u32 notify_vmexit_flags = READ_ONCE(shared_kvm->arch.notify_vmexit_flags);
+
+		if (notify_vmexit_flags & ~KVM_X86_NOTIFY_VMEXIT_VALID_BITS)
+			return -EINVAL;
+
+		kvm->arch.notify_vmexit_flags = notify_vmexit_flags;
+		kvm->arch.notify_window = shared_kvm->arch.notify_window;
 	}
 
 	pkvm_vm->post_init_done = true;
@@ -637,6 +659,8 @@ static int __vcpu_create(struct kvm *kvm, struct kvm_vcpu *vcpu, struct fpstate 
 	ret = kvm_x86_call(vcpu_create)(vcpu);
 	if (ret)
 		goto unsetup_lapic;
+
+	pkvm_vcpu_perf_init(vcpu);
 
 	__vcpu_post_create(vcpu);
 
@@ -899,6 +923,7 @@ static bool is_guest_vcpu_accessible(struct kvm_vcpu *vcpu, enum pkvm_hc hc)
 	case __pkvm__load_mmu_pgd:
 	case __pkvm__setup_mce:
 	case __pkvm__vcpu_run:
+	case __pkvm__complete_emulated_msr:
 		/*
 		 * The host is responsible for running vCPU, injecting
 		 * interrupts, emulating lapic etc. Always allow the related PV
@@ -1105,7 +1130,9 @@ static int pkvm_get_segment_base(struct kvm_vcpu *vcpu, int seg, u64 *data)
 
 static inline bool pkvm_event_injection_allowed(struct kvm_vcpu *vcpu)
 {
-	return !kvm_event_needs_reinjection(vcpu) && !vcpu->arch.exception.pending;
+	return !kvm_event_needs_reinjection(vcpu) &&
+	       !vcpu->arch.exception.pending &&
+	       !to_pkvm_vcpu(vcpu)->host_emulated_msr_err;
 }
 
 static int pkvm_interrupt_allowed(struct kvm_vcpu *vcpu, bool for_injection)
@@ -1707,6 +1734,29 @@ static int pkvm_vcpu_run(struct kvm_vcpu *vcpu, bool force_immediate_exit,
 	return ret;
 }
 
+static int pkvm_complete_emulated_msr(struct kvm_vcpu *vcpu, int err)
+{
+	/*
+	 * For the npVM, the host itself can complete the emulated MSR by either
+	 * injecting the exception or skipping the instruction, according to the
+	 * emulation result.
+	 */
+	if (!pkvm_is_protected_vcpu(vcpu))
+		return -EOPNOTSUPP;
+
+	/*
+	 * For the pVM, just save the error code rather than completing the MSR
+	 * emulation via kvm_x86_call(complete_emulated_msr), to prevent the
+	 * host from injecting exception or skipping instructions as the host
+	 * can use this PV interface at any scenario, e.g, not for MSR emulation
+	 * at all. The pKVM hypervisor will decide how to complete the MSR
+	 * emulation according to the last exit reason and this saved error code
+	 * before entering the guest again.
+	 */
+	to_pkvm_vcpu(vcpu)->host_emulated_msr_err = err;
+	return 1;
+}
+
 static int pkvm_vcpu_handle_host_hypercall(struct kvm_vcpu *hvcpu, enum pkvm_hc hc,
 					   union pkvm_hc_data *in, union pkvm_hc_data *out)
 {
@@ -1892,6 +1942,9 @@ static int pkvm_vcpu_handle_host_hypercall(struct kvm_vcpu *hvcpu, enum pkvm_hc 
 		ret = pkvm_vcpu_run(vcpu, pkvm_hc_input1(hvcpu),
 				    &out->vcpu_run.reqs_to_host);
 		break;
+	case __pkvm__complete_emulated_msr:
+		ret = pkvm_complete_emulated_msr(vcpu, pkvm_hc_input1(hvcpu));
+		break;
 	default:
 		ret = -EINVAL;
 		break;
@@ -1919,7 +1972,7 @@ void pkvm_handle_host_hypercall(struct kvm_vcpu *vcpu)
 		break;
 	case __pkvm__dump_vmexit_trace:
 		ret = pkvm_dump_vmexit_trace(pkvm_host_gpa_to_phys(pkvm_hc_input1(vcpu)),
-					     pkvm_hc_input2(vcpu));
+					     pkvm_hc_input2(vcpu), pkvm_hc_input3(vcpu));
 		break;
 	case __pkvm__check_processor_compatibility:
 		ret = kvm_x86_call(check_processor_compatibility)();
@@ -1948,6 +2001,9 @@ void pkvm_handle_host_hypercall(struct kvm_vcpu *vcpu)
 	case __pkvm__vcpu_put:
 		ret = pkvm_vcpu_put(pkvm_hc_input1(vcpu),
 				    pkvm_hc_input2(vcpu));
+		break;
+	case __pkvm__has_wbinvd_exit:
+		ret = kvm_x86_call(has_wbinvd_exit)();
 		break;
 	default:
 		ret = pkvm_vcpu_handle_host_hypercall(vcpu, hc, &in, &out);
@@ -2115,4 +2171,25 @@ unsigned long pkvm_pcpu_tss(int cpu)
 void pkvm_x86_ops_init(struct pkvm_x86_ops *ops)
 {
 	memcpy(&pkvm_x86_ops, ops, sizeof(struct pkvm_x86_ops));
+}
+
+int pkvm_walk_each_vm(pkvm_vm_func_t func, void *arg)
+{
+	struct pkvm_vm *vm;
+	int i, ret = 0;
+
+	pkvm_spin_lock(&pkvm_vms_lock);
+
+	for (i = 0; i < MAX_PKVM_VMS; i++) {
+		vm = pkvm_vms_ref[i].pkvm_vm;
+		if (!vm)
+			continue;
+		ret = func(vm, arg);
+		if (ret)
+			break;
+	}
+
+	pkvm_spin_unlock(&pkvm_vms_lock);
+
+	return ret;
 }
