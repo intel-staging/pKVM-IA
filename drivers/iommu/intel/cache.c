@@ -435,6 +435,9 @@ static void qi_batch_add_dev_iotlb(struct intel_iommu *iommu, u16 sid, u16 pfsid
 	 */
 	if (!(iommu->gcmd & DMA_GCMD_TE))
 		return;
+#else
+	if (!(iommu->vgsts & DMA_GSTS_TES))
+		return;
 #endif
 
 	qi_desc_dev_iotlb(sid, pfsid, qdep, addr, mask, &batch->descs[batch->index]);
@@ -468,6 +471,9 @@ static void qi_batch_add_pasid_dev_iotlb(struct intel_iommu *iommu, u16 sid, u16
 	 * is disabled.
 	 */
 	if (!(iommu->gcmd & DMA_GCMD_TE))
+		return;
+#else
+	if (!(iommu->vgsts & DMA_GSTS_TES))
 		return;
 #endif
 
