@@ -74,6 +74,7 @@ enum pkvm_page_state {
  * enum pkvm_owner_id - Id to indicate the page owner.
  * @PKVM_ID_HOST:	Host VM.
  * @PKVM_ID_HYP:	pKVM hypervisor.
+ * @PKVM_ID_GUEST:	(Any) guest VM.
  *
  * The owner ID is used to indicate the page owner. The owner ID for memory
  * pages are saved in struct pkvm_page, and the owner ID for MMIO pages which
@@ -82,6 +83,7 @@ enum pkvm_page_state {
 enum pkvm_owner_id {
 	PKVM_ID_HOST,
 	PKVM_ID_HYP,
+	PKVM_ID_GUEST,
 	PKVM_MAX_ID,
 };
 
@@ -91,5 +93,7 @@ int pkvm_host_donate_hyp(unsigned long phys, unsigned long size, bool clear);
 void pkvm_hyp_donate_host(unsigned long phys, unsigned long size, bool clear);
 int pkvm_host_share_hyp(unsigned long phys, unsigned long size);
 void pkvm_host_unshare_hyp(unsigned long phys, unsigned long size);
+int pkvm_host_donate_guest(struct kvm_vcpu *vcpu, unsigned long gpa,
+			   unsigned long hpa, unsigned long size);
 
 #endif /* __PKVM_X86_MEM_PROTECT_H */
