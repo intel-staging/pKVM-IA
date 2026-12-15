@@ -120,7 +120,11 @@ static void handle_cr(struct kvm_vcpu *vcpu)
 	 * The host's following VMXON or VMXOFF will cause a VM exit
 	 * as well, which will get #GP injected. The host expects these
 	 * instructions to fault and handles #GP, so it will learn
-	 * gracefully that VMX can't be used.
+	 * gracefully that VMX can't be used. In particular, this lets
+	 * x86_vmx_emergency_disable_virtualization_cpu() transparently
+	 * check CR4.VMXE, execute VMXOFF and proceed to system reboot
+	 * or shutdown in a race-free way, no matter if it was triggered
+	 * before or after deprivileging.
 	 */
 	vmcs_writel(CR4_READ_SHADOW, vcpu->arch.regs[reg]);
 }
@@ -462,6 +466,11 @@ void pkvm_host_vmexit_main(struct vcpu_vmx *vmx)
 		if (handle_vmcall(vcpu) == X86EMUL_CONTINUE)
 			skip_instruction = true;
 		break;
+	case EXIT_REASON_VMOFF:
+	case EXIT_REASON_VMON:
+		/* See comment in handle_cr(). */
+		kvm_inject_gp(vcpu, 0);
+		break;
 	case EXIT_REASON_CR_ACCESS:
 		/* Re-execute the MOV to CR4, see handle_cr() */
 		handle_cr(vcpu);
@@ -485,9 +494,9 @@ void pkvm_host_vmexit_main(struct vcpu_vmx *vmx)
 			skip_instruction = true;
 		break;
 	default:
-		pkvm_err_ratelimited("Unsupported vmexit reason 0x%x.\n",
+		pkvm_err_ratelimited("Unexpected vmexit reason 0x%x.\n",
 				      vt->exit_reason.full);
-		kvm_inject_gp(vcpu, 0);
+		kvm_queue_exception(vcpu, UD_VECTOR);
 		break;
 	}
 
