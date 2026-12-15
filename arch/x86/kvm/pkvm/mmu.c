@@ -413,6 +413,33 @@ static const struct pkvm_pgtable_mm_ops guest_mmu_mm_ops = {
 	.page_count = guest_mmu_page_count,
 };
 
+static void pkvm_guest_mmu_lock(struct pkvm_vm *vm)
+{
+	pkvm_spin_lock(&vm->mmu_lock);
+	current_vm = vm;
+}
+
+static void pkvm_guest_mmu_unlock(struct pkvm_vm *vm)
+{
+	current_vm = NULL;
+	pkvm_spin_unlock(&vm->mmu_lock);
+}
+
+static u64 guest_mmu_pte_prot(struct kvm_vcpu *vcpu, unsigned long gpa,
+			      bool writable, enum pkvm_page_state state)
+{
+	struct pkvm_vm *pkvm_vm = to_pkvm_vcpu(vcpu)->pkvm_vm;
+	u64 prot;
+
+	prot = pkvm_vm->mmu.pgt_ops->calc_pte_perm(true, writable, true);
+	prot |= pkvm_vm->mmu.pgt_ops->pte_mk_pgstate(state);
+
+	/* memory type bits */
+	prot |= kvm_x86_call(get_mt_mask)(vcpu, gpa >> PAGE_SHIFT, false);
+
+	return prot;
+}
+
 static void drain_pool(struct pkvm_pool *pool, struct pkvm_memcache *host_mc)
 {
 	struct pkvm_page *page;
@@ -437,6 +464,53 @@ static void drain_pool(struct pkvm_pool *pool, struct pkvm_memcache *host_mc)
 
 		p = pkvm_alloc_pages(pool, 0);
 	}
+}
+
+struct check_walk_data {
+	enum pkvm_page_state expected_state;
+	enum pkvm_page_state (*get_page_state)(struct pkvm_pgtable *pgt, void *ptep);
+};
+
+static int check_pgstate_walker(struct pkvm_pgtable_visit_ctx *ctx,
+				unsigned long walk_flags,
+				void *const arg)
+{
+	struct check_walk_data *data = arg;
+	enum pkvm_page_state state = data->get_page_state(ctx->pgt, ctx->ptep);
+
+	return state == data->expected_state ? 0 : -EPERM;
+}
+
+static int __check_pgstate(struct pkvm_pgtable *pgt, unsigned long vaddr,
+			   unsigned long size, struct check_walk_data *data)
+{
+	struct pkvm_pgtable_walker walker = {
+		.cb = check_pgstate_walker,
+		.arg = data,
+		.walk_flags = PKVM_PGTABLE_WALK_LEAF,
+	};
+
+	return pkvm_pgtable_walk(pgt, vaddr, size, &walker);
+}
+
+static enum pkvm_page_state guest_get_page_state(struct pkvm_pgtable *pgt, void *ptep)
+{
+	if (!pgt->pgt_ops->pte_present(ptep))
+		return PKVM_PAGE_NONE;
+
+	return pgt->pgt_ops->pte_pgstate(ptep);
+}
+
+static int check_guest_pgstate(struct pkvm_vm *pkvm_vm,
+			       unsigned long gpa, unsigned long size,
+			       enum pkvm_page_state expected_state)
+{
+	struct check_walk_data data = {
+		.expected_state = expected_state,
+		.get_page_state = guest_get_page_state,
+	};
+
+	return __check_pgstate(&pkvm_vm->mmu, gpa, size, &data);
 }
 
 static bool is_valid_addr_range(unsigned long addr, unsigned long size, bool page_aligned)
@@ -1023,4 +1097,67 @@ out:
 	 * hypervisor. So any error here means a pKVM bug.
 	 */
 	BUG_ON(ret);
+}
+
+/**
+ * pkvm_host_donate_guest() - Donate memory pages from host to guest.
+ * @vcpu:	Guest's vCPU in whose context the donation is requested.
+ * @gpa:	Guest physical address of the memory region to donate.
+ * @hpa:	Host physical address of the memory region to donate.
+ * @size:	Size of the memory region to donate.
+ *
+ * Maps the GPA range [@gpa, @gpa + @size) to the physical memory range
+ * [@hpa, @hpa + @size) in the guest mmu and transfers ownership of the pages in
+ * this range from the host to the guest, thus protecting them from accessing by
+ * the host. The guest must be a protected VM. The @gpa, @hpa and @size are
+ * required to be PAGE_SIZE aligned (@size is also required to be non-zero).
+ *
+ * The donated memory pages are unmapped from the host mmu and their owner ids
+ * are changed to PKVM_ID_GUEST, and page states are updated to PKVM_PAGE_NONE,
+ * to indicate the ownership has been transferred to a guest.
+ *
+ * Returns: 0 on success, or a negative error code on failure.
+ */
+int pkvm_host_donate_guest(struct kvm_vcpu *vcpu, unsigned long gpa,
+			   unsigned long hpa, unsigned long size)
+{
+	u64 prot = guest_mmu_pte_prot(vcpu, gpa, true, PKVM_PAGE_OWNED);
+	struct pkvm_vm *pkvm_vm = to_pkvm_vcpu(vcpu)->pkvm_vm;
+	int ret;
+
+	if (!is_valid_addr_range(gpa, size, true) ||
+	    !is_valid_pa_range(hpa, size, true))
+		return -EINVAL;
+
+	if (WARN_ON_ONCE(!pkvm_is_protected_vcpu(vcpu)))
+		return -EPERM;
+
+	pkvm_host_mmu_lock();
+	pkvm_guest_mmu_lock(pkvm_vm);
+
+	ret = check_host_mem_pgstate(hpa, size, PKVM_PAGE_OWNED, PKVM_ID_HOST);
+	if (ret)
+		goto unlock;
+
+	ret = check_guest_pgstate(pkvm_vm, gpa, size, PKVM_PAGE_NONE);
+	if (ret)
+		goto unlock;
+
+	/* The vaddr == phys for the host MMU. */
+	ret = pkvm_pgtable_unmap(&host_mmu, hpa, hpa, size);
+	/*
+	 * pkvm_pgtable_unmap() shouldn't fail here unless there is a bug.
+	 * See also comment in pkvm_host_donate_hyp().
+	 */
+	BUG_ON(ret);
+
+	set_host_mem_pgstate(hpa, size, PKVM_PAGE_NONE, PKVM_ID_GUEST);
+
+	ret = pkvm_pgtable_map(&pkvm_vm->mmu, gpa, hpa, size, prot,
+			       &vcpu->arch.pkvm.guest_mmu_memcache);
+unlock:
+	pkvm_guest_mmu_unlock(pkvm_vm);
+	pkvm_host_mmu_unlock();
+
+	return ret;
 }
