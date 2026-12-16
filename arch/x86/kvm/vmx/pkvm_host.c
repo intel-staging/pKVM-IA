@@ -2169,7 +2169,7 @@ static gpa_t pkvm_translate_nested_gpa(struct kvm_vcpu *vcpu, gpa_t gpa,
 static void pkvm_hv_inject_synthetic_vmexit_post_tlb_flush(struct kvm_vcpu *vcpu) {}
 #endif
 
-static struct kvm_x86_nested_ops pkvm_nested_ops = {
+static struct kvm_x86_nested_ops pkvm_nested_ops __initdata = {
 	.leave_nested = pkvm_leave_nested,
 	.is_exception_vmexit = pkvm_nested_is_exception_vmexit,
 	.check_events = pkvm_check_nested_events,
