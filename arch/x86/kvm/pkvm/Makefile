@@ -40,6 +40,10 @@ quiet_cmd_patch_retpoline = PATCH_RETPOLINE $@
 kernel-lib			:= ../../../../lib
 pkvm-hyp-y			+= $(kernel-lib)/string.o $(kernel-lib)/ctype.o \
 				   $(kernel-lib)/sort.o
+
+# Same as lib/Makefile, to not "optimize" string functions into calls to themselves
+CFLAGS_$(kernel-lib)/string.pkvm.o += -ffreestanding
+
 pkvm-hyp-$(CONFIG_LIST_HARDENED) += $(kernel-lib)/list_debug.o
 
 CFLAGS_REMOVE_$(kernel-lib)/string.pkvm.o := -D__NO_FORTIFY
