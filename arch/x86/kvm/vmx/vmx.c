@@ -38,6 +38,7 @@
 #include <asm/fpu/api.h>
 #include <asm/fpu/xstate.h>
 #include <asm/fred.h>
+#include <asm/hypervisor.h>
 #include <asm/idtentry.h>
 #include <asm/io.h>
 #include <asm/irq_remapping.h>
@@ -657,7 +658,7 @@ static unsigned long host_idt_base;
 
 #ifndef __PKVM_HYP__
 #if IS_ENABLED(CONFIG_HYPERV)
-static bool __read_mostly enlightened_vmcs = !IS_ENABLED(CONFIG_PKVM_INTEL);
+static bool __read_mostly enlightened_vmcs = true;
 module_param(enlightened_vmcs, bool, 0444);
 
 static int hv_enable_l2_tlb_flush(struct kvm_vcpu *vcpu)
@@ -9917,13 +9918,17 @@ static void __init do_vmx_pkvm_init(void)
 {
 	int r;
 
-#if IS_ENABLED(CONFIG_HYPERV)
-	if (enlightened_vmcs && enable_pkvm) {
-		pr_warn("pKVM cannot be enabled due to conflict with enlightened_vmcs!\n");
+	/*
+	 * pKVM doesn't support running on Hyper-V, e.g. the deprivileged
+	 * host's Hyper-V hypercalls are handled by the pKVM hypervisor, and
+	 * pKVM uses native VMCS accesses rather than enlightened VMCS.
+	 */
+	if (enable_pkvm && hypervisor_is_type(X86_HYPER_MS_HYPERV)) {
+		pr_warn("pKVM is not supported on Hyper-V\n");
 		enable_pkvm = false;
 		return;
 	}
-#endif
+
 	r = vmx_pkvm_init();
 	if (r) {
 		pr_warn("pKVM init failed with error %d. Continue KVM init\n", r);
