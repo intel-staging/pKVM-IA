@@ -109,7 +109,11 @@ static int allocate_pkvm_vm_handle(struct pkvm_vm *pkvm_vm)
 	pkvm_vm->kvm.arch.pkvm.handle = idx;
 	pkvm_vm_ref = &pkvm_vms_ref[idx];
 	pkvm_vm_ref->pkvm_vm = pkvm_vm;
-	atomic_set(&pkvm_vm_ref->refcount, 1);
+	/*
+	 * Pairs with atomic_inc_not_zero() in pkvm_get_vm(), which doesn't
+	 * hold pkvm_vms_lock: publish pkvm_vm before the refcount.
+	 */
+	atomic_set_release(&pkvm_vm_ref->refcount, 1);
 
 	pkvm_spin_unlock(&pkvm_vms_lock);
 
@@ -2373,6 +2377,11 @@ struct pkvm_vm *pkvm_get_vm(int vm_handle)
 	idx = array_index_nospec(idx, MAX_PKVM_VMS);
 	pkvm_vm_ref = &pkvm_vms_ref[idx];
 
+	/*
+	 * atomic_inc_not_zero() is fully ordered and pairs with
+	 * atomic_set_release() in allocate_pkvm_vm_handle(), so a non-zero
+	 * refcount guarantees that pkvm_vm is visible.
+	 */
 	return atomic_inc_not_zero(&pkvm_vm_ref->refcount) ? pkvm_vm_ref->pkvm_vm : NULL;
 }
 
