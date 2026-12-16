@@ -237,14 +237,22 @@ static int vmexit_trace_open(struct inode *inode, struct file *file)
 	struct kvm *kvm = inode->i_private;
 	int r;
 
-	if (kvm && !kvm_get_kvm_safe(kvm))
-		return -ENOENT;
-
 	r = single_open(file, vmexit_trace_show, kvm);
-	if (r < 0 && kvm)
-		kvm_put_kvm(kvm);
+	if (r)
+		return r;
 
-	return r;
+	/*
+	 * Get the VM reference after single_open() succeeds, so that the open
+	 * path never puts the VM: putting the last reference here would destroy
+	 * the VM and remove this debugfs file, which waits for this open to
+	 * finish.
+	 */
+	if (kvm && !kvm_get_kvm_safe(kvm)) {
+		single_release(inode, file);
+		return -ENOENT;
+	}
+
+	return 0;
 }
 
 static int vmexit_trace_release(struct inode *inode, struct file *file)
