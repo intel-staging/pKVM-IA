@@ -2837,6 +2837,16 @@ int kvm_vcpu_x86_setup_mce(struct kvm_vcpu *vcpu, u64 mcg_cap)
 	int r;
 	unsigned bank_num = mcg_cap & 0xff, bank;
 
+#ifndef __PKVM_HYP__
+	/*
+	 * The pKVM hypervisor only allows setting up MCE for a guest if its
+	 * state is not protected. Reject it here, before updating any mce and
+	 * apic state.
+	 */
+	if (enable_pkvm && vcpu->arch.guest_state_protected)
+		return -EINVAL;
+#endif
+
 	r = -EINVAL;
 	if (!bank_num || bank_num > KVM_MAX_MCE_BANKS)
 		goto out;

@@ -1881,7 +1881,8 @@ static int pkvm_check_intercept(struct kvm_vcpu *vcpu,
 
 static void pkvm_setup_mce(struct kvm_vcpu *vcpu)
 {
-	KVM_BUG_ON(pkvm_hypercall(setup_mce), vcpu->kvm);
+	if (!vcpu->arch.guest_state_protected)
+		KVM_BUG_ON(pkvm_hypercall(setup_mce), vcpu->kvm);
 }
 
 #ifdef CONFIG_KVM_SMM
