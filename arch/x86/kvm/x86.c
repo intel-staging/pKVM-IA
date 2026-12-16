@@ -11310,7 +11310,25 @@ static int __pkvm_vcpu_enter_guest(struct kvm_vcpu *vcpu, bool force_immediate_e
 
 	pkvm_set_vcpu_in_guest(vcpu);
 
-	if (enable_apicv && kvm_lapic_enabled(vcpu))
+	/*
+	 * Only sync PIR to IRR if APICv is active. In that case,
+	 * sync_pir_to_irr() passes the highest pending interrupt in IRR to the
+	 * hardware for virtual interrupt delivery, which the host can't do.
+	 *
+	 * If APICv is inactive, PID.ON and PIR can still be set by a post that
+	 * raced with the APICv inhibition (or by an assigned device posting via
+	 * the IOMMU if there is one). Syncing here would clear PID.ON and move
+	 * the interrupts to the IRR without setting the host's irr_pending or
+	 * making a KVM_REQ_EVENT request for the host, so the host would never
+	 * inject them. Leave PID.ON and PIR to the host instead, which syncs
+	 * PIR to IRR before each VM entry. This doesn't delay the interrupts.
+	 * The host syncs PIR to IRR after setting IN_GUEST_MODE, so any
+	 * interrupt posted after that comes with a notification, which is
+	 * pending as IRQs are disabled. Without posted interrupt processing,
+	 * the notification causes a VM exit to the host right after VM entry
+	 * and the host syncs PIR to IRR again.
+	 */
+	if (kvm_vcpu_apicv_active(vcpu) && kvm_lapic_enabled(vcpu))
 		kvm_x86_call(sync_pir_to_irr)(vcpu);
 
 	if (req_immediate_exit)
