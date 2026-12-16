@@ -11228,7 +11228,16 @@ static int __pkvm_vcpu_enter_guest(struct kvm_vcpu *vcpu, bool force_immediate_e
 
 	pkvm_set_vcpu_in_guest(vcpu);
 
-	if (enable_apicv && kvm_lapic_enabled(vcpu))
+	/*
+	 * Only sync PIR to IRR if APICv is active. Otherwise, leave PID.ON and
+	 * PIR to the host, which injects the interrupts via PV interface. If an
+	 * interrupt needs to be injected via PI, a notification will be send by
+	 * the host since the host's vcpu_mode is already IN_GUEST_MODE, if the
+	 * notification is not already send (PID.ON is 0). Then the notification
+	 * will cause a VM exit to the host, after which the host syncs PIR to
+	 * IRR before the next VM entry.
+	 */
+	if (kvm_vcpu_apicv_active(vcpu) && kvm_lapic_enabled(vcpu))
 		kvm_x86_call(sync_pir_to_irr)(vcpu);
 
 	if (req_immediate_exit)
