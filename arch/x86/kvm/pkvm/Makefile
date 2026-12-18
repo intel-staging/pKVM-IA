@@ -14,7 +14,7 @@ cmd_deps			:= $(src)/compiling_cmds.sh
 pkvm-hyp-y			:= early_alloc.o memory.o cpu.o \
 				   idt.o entry.o kern_stub.o pkvm.o \
 				   init.o pgtable.o mmu.o page_alloc.o \
-				   lapic.o trace.o fpu.o
+				   lapic.o trace.o fpu.o panic.o gsmi.o
 
 CFLAGS_fpu.pkvm.o		+= -iquote $(srctree)/arch/x86/kernel/fpu
 
@@ -22,7 +22,7 @@ fpu				:= ../../kernel/fpu
 pkvm-hyp-y			+= $(fpu)/core.o $(fpu)/xstate.o
 
 pkvm-lib			:= lib
-pkvm-hyp-y			+= $(pkvm-lib)/find_bit.o
+pkvm-hyp-y			+= $(pkvm-lib)/find_bit.o $(pkvm-lib)/printf.o
 
 kernel-x86-lib			:= ../../lib
 pkvm-hyp-y			+= $(kernel-x86-lib)/memset_64.o
@@ -41,6 +41,8 @@ kernel-lib			:= ../../../../lib
 pkvm-hyp-y			+= $(kernel-lib)/string.o $(kernel-lib)/ctype.o \
 				   $(kernel-lib)/sort.o
 pkvm-hyp-$(CONFIG_LIST_HARDENED) += $(kernel-lib)/list_debug.o
+
+CFLAGS_REMOVE_$(kernel-lib)/string.pkvm.o := -D__NO_FORTIFY
 
 kvm				:= ..
 pkvm-hyp-y			+= $(kvm)/x86.o $(kvm)/msrs.o $(kvm)/cpuid.o \

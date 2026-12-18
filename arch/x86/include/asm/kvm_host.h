@@ -1837,6 +1837,8 @@ extern struct kvm_x86_nested_ops kvm_nested_ops __read_mostly;
 extern bool __read_mostly enable_pkvm;	/* kernel command-line flag */
 extern phys_addr_t pkvm_mem_base;
 extern phys_addr_t pkvm_mem_size;
+extern phys_addr_t pkvm_mem32_base;
+extern phys_addr_t pkvm_mem32_size;
 extern bool pvmfw_present;
 extern phys_addr_t pvmfw_base;
 extern phys_addr_t pvmfw_size;
@@ -1844,6 +1846,8 @@ void __init pkvm_reserve(void);
 void pkvm_init_debugfs(void);
 void pkvm_create_vm_debugfs(struct kvm *kvm);
 int pkvm_vm_ioctl_enable_cap(struct kvm *kvm, struct kvm_enable_cap *cap);
+void __init pkvm_ramoops_init(void);
+int __init pkvm_gsmi_init(void);
 int kvm_topup_pkvm_memcache(struct pkvm_memcache *mc, unsigned long min_pages);
 void kvm_free_pkvm_memcache(struct pkvm_memcache *mc);
 #else
@@ -1852,6 +1856,7 @@ static inline void __init pkvm_reserve(void) {}
 static inline void pkvm_create_vm_debugfs(struct kvm *kvm) {}
 static inline int pkvm_vm_ioctl_enable_cap(struct kvm *kvm, struct kvm_enable_cap *cap)
 { return -EINVAL; }
+static inline void __init pkvm_ramoops_init(void) {}
 #endif
 
 #ifdef __PKVM_HYP__

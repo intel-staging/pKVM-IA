@@ -8,12 +8,14 @@
 #include <asm/e820/api.h>
 #include <asm/kvm_pkvm.h>
 #include <asm/msr.h>
+#include <asm/setup.h>
 #include <asm/virt.h>
 #include "vmx.h"
 
 #define PKVM_HOST_KVM_VMX_PAGES		(PAGE_ALIGN(sizeof(struct kvm_vmx)) >> PAGE_SHIFT)
+#define PKVM_HOST_KVM_EXTRA_PAGES	2 /* io_bitmap */
 #define PKVM_HOST_VCPU_VMX_PAGES	(PAGE_ALIGN(sizeof(struct vcpu_vmx)) >> PAGE_SHIFT)
-#define PKVM_VMX_PAGES			3 /* vmxarea+vmcs+msr_bitmap */
+#define PKVM_HOST_VCPU_EXTRA_PAGES	3 /* vmxarea+vmcs+msr_bitmap */
 
 extern u64 x86_pred_cmd;
 
@@ -84,8 +86,8 @@ static unsigned int intercept_w_msrs[] = {
 
 unsigned long __init pkvm_vmx_reserve_pages(void)
 {
-	return pkvm_data_pages(PKVM_HOST_KVM_VMX_PAGES,
-			       PKVM_HOST_VCPU_VMX_PAGES + PKVM_VMX_PAGES);
+	return pkvm_data_pages(PKVM_HOST_KVM_VMX_PAGES + PKVM_HOST_KVM_EXTRA_PAGES,
+			       PKVM_HOST_VCPU_VMX_PAGES + PKVM_HOST_VCPU_EXTRA_PAGES);
 }
 
 static __init void pkvm_setup_syms(void)
@@ -132,6 +134,8 @@ static __init void pkvm_setup_syms(void)
 	pkvm_sym(enable_ipiv) = enable_ipiv;
 	pkvm_sym(enable_vpid) = enable_vpid;
 	pkvm_sym(enable_cet) = enable_cet;
+
+	pkvm_sym(kaslr_offset_val) = kaslr_offset();
 }
 
 static __init int pkvm_setup_host_vmcs_config(void)
@@ -141,6 +145,7 @@ static __init int pkvm_setup_host_vmcs_config(void)
 	struct vmcs_config_setting setting = {
 		.cpu_based_vm_exec_ctrl_req =
 			CPU_BASED_INTR_WINDOW_EXITING |
+			CPU_BASED_USE_IO_BITMAPS |
 			CPU_BASED_USE_MSR_BITMAPS |
 			CPU_BASED_ACTIVATE_SECONDARY_CONTROLS,
 		.cpu_based_vm_exec_ctrl_opt = 0,
@@ -267,6 +272,15 @@ static __init int pkvm_setup_host_vm(struct pkvm_hyp *pkvm)
 		pr_err("no kvm_vmx memory\n");
 		return -ENOMEM;
 	}
+
+	kvmx->io_bitmap = pkvm_sym(pkvm_early_alloc_contig)(2);
+	if (!kvmx->io_bitmap) {
+		pr_err("no io_bitmap pages\n");
+		return -ENOMEM;
+	}
+
+	if (pkvm_sym(gsmi_present))
+		__set_bit(pkvm_sym(smi_command_port), kvmx->io_bitmap);
 
 	kvmx->kvm.arch.pkvm.handle = PKVM_HOST_VM_HANDLE;
 	/*
@@ -649,6 +663,11 @@ static bool mitigate_vmscape(struct cpuinfo_x86 *c)
  * to the host to mitigate this bug. So the mitigation is the same with
  * X86_BUG_SPECTRE_V2_USER.
  *
+ * 10) RAPL energy reporting side channel.
+ * Not an X86_BUG_* flag, thus not listed in the possible_cpu_bugs[]. Enable
+ * IA32_MISC_PACKAGE_CTLS.ENERGY_FILTERING_ENABLE on each package to mitigate.
+ * See mitigate_rapl_side_channel().
+ *
  * Note: Beyond the above mitigations, the pKVM hypervisor also supports boot
  * time retpoline/rethunk patching to mitigate certain older CPU bugs (not
  * listed in the possible_cpu_bugs[]). The reason is that, the pKVM hypervisor
@@ -731,6 +750,98 @@ static unsigned long possible_cpu_bugs[] = {
 	X86_BUG_VMSCAPE,
 };
 
+enum energy_filtering_state {
+	ENERGY_FILTERING_FAILED,
+	ENERGY_FILTERING_UNSUPPORTED,
+	ENERGY_FILTERING_ENABLED,
+};
+
+static void enable_energy_filtering(void *data)
+{
+	enum energy_filtering_state *state = data;
+	u64 arch_cap = 0, ctls = 0;
+
+	/*
+	 * If the IA32_ARCH_CAPABILITIES bit enumerates the
+	 * IA32_MISC_PACKAGE_CTLS.ENERGY_FILTERING_ENABLE bit then the package
+	 * is affected by RAPL side-channel and the mitigation is needed. Check
+	 * it on the local CPU instead of relying on the enumeration of the
+	 * boot CPU.
+	 */
+	if (rdmsrq_safe(MSR_IA32_ARCH_CAPABILITIES, &arch_cap) ||
+	    !(arch_cap & ARCH_CAP_ENERGY_FILTERING_CTL)) {
+		*state = ENERGY_FILTERING_UNSUPPORTED;
+		return;
+	}
+
+	*state = ENERGY_FILTERING_FAILED;
+
+	if (rdmsrq_safe(MSR_IA32_MISC_PACKAGE_CTLS, &ctls))
+		return;
+
+	if (!(ctls & MISC_PACKAGE_CTLS_ENERGY_FILTERING_EN)) {
+		if (wrmsrq_safe(MSR_IA32_MISC_PACKAGE_CTLS,
+				ctls | MISC_PACKAGE_CTLS_ENERGY_FILTERING_EN))
+			return;
+
+		/* Read it back to verify */
+		if (rdmsrq_safe(MSR_IA32_MISC_PACKAGE_CTLS, &ctls))
+			return;
+	}
+
+	if (ctls & MISC_PACKAGE_CTLS_ENERGY_FILTERING_EN)
+		*state = ENERGY_FILTERING_ENABLED;
+}
+
+/*
+ * RAPL energy reporting may allow the untrusted host to infer secrets processed
+ * by the pKVM hypervisor or the protected VMs via power analysis. Mitigate it
+ * by enabling the RAPL energy filtering. This is a one-way switch, so the host
+ * cannot disable it after being deprivileged.
+ *
+ * IA32_MISC_PACKAGE_CTLS is package scoped, so detect and enable the filtering
+ * on the first online CPU of each package. Keep going if it fails on some
+ * package, so that as many packages as possible are filtered.
+ *
+ * Only online CPUs are covered. This is fine as pKVM requires all the possible
+ * CPUs to be online, otherwise deprivileging the host fails. As this runs as
+ * an initcall before the user space starts, no CPU can be onlined before
+ * deprivileging the host.
+ *
+ * With the filtering enabled, the average power will remain accurate but the
+ * real-time/instantaneous power will have added noise.
+ */
+static int mitigate_rapl_side_channel(void)
+{
+	int cpu, err = 0, mitigated = 0;
+
+	for_each_online_cpu(cpu) {
+		enum energy_filtering_state state = ENERGY_FILTERING_FAILED;
+		int ret;
+
+		if (cpu != cpumask_first(topology_core_cpumask(cpu)))
+			continue;
+
+		ret = smp_call_function_single(cpu, enable_energy_filtering,
+					       &state, 1);
+		if (ret || state == ENERGY_FILTERING_FAILED) {
+			err = ret ? ret : -EOPNOTSUPP;
+			pr_err("RAPL energy filtering failed on package %d (CPU%d), err: %d\n",
+			       topology_physical_package_id(cpu), cpu, err);
+		} else if (state == ENERGY_FILTERING_UNSUPPORTED) {
+			pr_info("package %d doesn't have RAPL side-channel\n",
+				topology_physical_package_id(cpu));
+		} else {
+			mitigated++;
+		}
+	}
+
+	if (!err && mitigated)
+		pr_info("mitigated RAPL side channel\n");
+
+	return err;
+}
+
 static int pkvm_mitigate_cpu_bugs(void)
 {
 	struct cpuinfo_x86 c = boot_cpu_data;
@@ -741,6 +852,17 @@ static int pkvm_mitigate_cpu_bugs(void)
 
 	for_each_set_bit(i, (unsigned long *)&c.x86_capability[NCAPINTS], NBUGINTS * 32) {
 		pr_err("unmitigated cpu bug %s\n", x86_bug_flags[i]);
+		unmitigated_cpu_bugs++;
+	}
+
+	/*
+	 * The RAPL side channel mitigation is a one-way switch and cannot be
+	 * undone without a reset. If the pKVM initialization fails afterwards,
+	 * the host keeps running natively with the mitigation enabled until
+	 * reboot, although it no longer protects anything.
+	 */
+	if (mitigate_rapl_side_channel()) {
+		pr_err("unmitigated RAPL side channel\n");
 		unmitigated_cpu_bugs++;
 	}
 
@@ -1021,6 +1143,8 @@ static __init void init_host_state_area(struct vcpu_vmx *vmx)
 
 static __init void init_execution_control(struct vcpu_vmx *vmx)
 {
+	struct kvm_vmx *kvmx = to_kvm_vmx(vmx->vcpu.kvm);
+
 	/* Preemption timer is toggled dynamically */
 	pin_controls_set(vmx, pkvm_sym(host_vmcs_config).pin_based_exec_ctrl &
 			      ~PIN_BASED_VMX_PREEMPTION_TIMER);
@@ -1056,6 +1180,9 @@ static __init void init_execution_control(struct vcpu_vmx *vmx)
 	vmcs_write32(EXCEPTION_BITMAP, 0);
 
 	vmcs_write64(MSR_BITMAP, __pa(vmx->vmcs01.msr_bitmap));
+
+	vmcs_write64(IO_BITMAP_A, __pa(kvmx->io_bitmap));
+	vmcs_write64(IO_BITMAP_B, __pa((u8 *)kvmx->io_bitmap + PAGE_SIZE));
 
 	/*
 	 * Host VM owns cr0 and cr4 except VMXE bit.
@@ -1236,6 +1363,13 @@ static void do_pkvm_hyp_init(void *data)
 			.prot	= pgprot_val(PAGE_KERNEL),
 		},
 		{
+			.type	= PKVM_RESERVED_USED_MEMORY,
+			.va	= (unsigned long)__va(pkvm_mem32_base),
+			.pa	= pkvm_mem32_base,
+			.size	= pkvm_mem32_size,
+			.prot	= pgprot_val(PAGE_KERNEL),
+		},
+		{
 			.type	= PKVM_TEXT_DATA,
 			.va	= (unsigned long)pkvm_sym(text_start),
 			.pa	= __pa_symbol(pkvm_sym(text_start)),
@@ -1373,6 +1507,12 @@ int __init vmx_pkvm_init(void)
 		goto out;
 	}
 
+	if (!tsc_khz) {
+		pr_err("TSC frequency not calibrated\n");
+		ret = -ENODEV;
+		goto out;
+	}
+
 	if (!pkvm_mem_base || !pkvm_mem_size) {
 		pr_err("required memory not reserved\n");
 		goto out;
@@ -1394,6 +1534,14 @@ int __init vmx_pkvm_init(void)
 	}
 
 	pkvm_setup_syms();
+
+	/*
+	 * Must be before pkvm_setup_host_vm(), since io_bitmap setup depends
+	 * on whether gsmi is present or not.
+	 */
+	ret = pkvm_gsmi_init();
+	if (ret)
+		goto out;
 
 	ret = pkvm_setup_host_vmcs_config();
 	if (ret) {
@@ -1442,6 +1590,8 @@ int __init vmx_pkvm_init(void)
 	}
 
 	pkvm_sym(init_ops) = pkvm_sym(pkvm_vmx_init_ops);
+
+	pkvm_ramoops_init();
 
 	ret = pkvm_host_deprivilege_cpus(pkvm);
 	if (ret)

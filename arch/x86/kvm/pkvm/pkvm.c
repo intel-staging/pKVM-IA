@@ -9,6 +9,7 @@
 #include "mem_protect.h"
 #include "memory.h"
 #include "mmu.h"
+#include "panic.h"
 #include "pkvm.h"
 #include "trace.h"
 #include "../x86.h"
@@ -19,6 +20,9 @@ struct pkvm_hyp *pkvm_hyp;
 DEFINE_PER_CPU(struct pkvm_pcpu *, phys_cpu);
 DEFINE_PER_CPU(struct kvm_vcpu *, host_vcpu);
 DEFINE_PER_CPU(bool, host_vcpu_fixup);
+
+phys_addr_t pkvm_ramoops_console_pa;
+size_t pkvm_ramoops_console_size;
 
 /*
  * Needed by kvm_spurious_fault() which is a generic fault function for the
@@ -34,6 +38,8 @@ __visible bool virt_rebooting;
  */
 bool __read_mostly enable_pmu = true;
 bool __read_mostly enable_mediated_pmu;
+
+unsigned long kaslr_offset_val;
 
 /*
  * similarly pmu.c is not compiled. define kvm_mmu_cap here for the use
@@ -2304,10 +2310,27 @@ void pkvm_wait_vcpu_kicked_out(struct kvm_vcpu *vcpu)
 			 * CPU needs to wake from a deeper low-power state) but
 			 * should not take as long as a second.
 			 */
-			BUG_ON(tsc_khz && (((rdtsc() - start) / tsc_khz) > 1000));
+			BUG_ON(((rdtsc() - start) / tsc_khz) > 1000);
 			relax_iters = 0;
 		}
 	} while (READ_ONCE(vcpu->mode) == EXITING_GUEST_MODE);
+}
+
+void pkvm_handle_init_signal(void)
+{
+	if (unlikely(atomic_read(&pkvm_panic_in_progress))) {
+		while (1)
+			asm volatile("cli; hlt");
+	}
+}
+
+void pkvm_udelay(unsigned int usecs)
+{
+	u64 start = rdtsc_ordered();
+	u64 delta = (u64)usecs * tsc_khz / 1000;
+
+	while (rdtsc_ordered() - start < delta)
+		cpu_relax();
 }
 
 int pkvm_x86_vendor_init(struct kvm_x86_init_ops *ops)
